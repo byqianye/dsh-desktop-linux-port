@@ -62,9 +62,12 @@ def main() -> int:
     )
 
     # 3) platform view argument ---------------------------------------------
+    # 0.2.2 给 PlatformView 的构造函数加了第 4 个参数（blocked），三元后面
+    # 不再是 `);` 而是 `, (owner) =>`。所以锚点只取三元本身 —— 它在整个
+    # bundle 里唯一，且调用形态变化（加参数 / 换参数顺序）不影响命中。
     sub(
-        'process.platform === "win32" ? "win32" : "darwin");',
-        'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin");',
+        'process.platform === "win32" ? "win32" : "darwin"',
+        'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"',
         'PlatformView 平台参数透传',
     )
 

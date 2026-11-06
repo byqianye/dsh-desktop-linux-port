@@ -1,0 +1,131 @@
+# DSH Linux 升级流程
+
+一条命令：`~/项目/deepseek-harness-desktop-linux/upgrade-dsh.sh`
+
+## 为什么需要专门流程
+
+官方只发 macOS 版（`.dmg`），Linux 版是把 dmg 里的**应用载荷**重新打包，
+再用补丁补齐上游空着的 Linux 分支。所以「升级」= 重打包 + 重打补丁 + 重放越层改动，
+五件事漏一件都会静默出问题：
+
+| 漏掉的环节 | 症状 |
+|---|---|
+| 展开 `app.asar` 为目录 | `Cannot find module '.../app.asar/dsh/node_modules/...'` |
+| 替换 darwin → linux 原生包 | require 失败，Host 起不来 |
+| `patch-main` | 启动即 `desktop policy: unsupported platform` |
+| `patch-fingerprint` | `unsupported Electron runtime fingerprint` |
+| 补 `dsh-sandbox-windows-acl` | Agent 预设标准/PTC/创造三模式显示「加载失败」 |
+| `install-image-worker` | 贴图片时整个桌面端 SIGSEGV |
+| `resources/tray.png` | 托盘空白 |
+| 重放 O3/O4 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function` |
+
+## 用法
+
+```bash
+cd ~/项目/deepseek-harness-desktop-linux
+./upgrade-dsh.sh              # 升级到官方当前 dmg 的版本
+./upgrade-dsh.sh --check      # 只查有没有新版（exit 2 = 已最新）
+./upgrade-dsh.sh --keep       # 构建但不切 current
+./upgrade-dsh.sh --dmg <path> # 用指定 dmg
+```
+
+脚本做八步：取 dmg → 核对原生模块版本 → 展开载荷 → 平台适配 → 打补丁 →
+重放 O3/O4 → 冒烟测试（真启动 + 官方四预设回归）→ 安装并切 current。
+
+**遇到 `✗ 有未命中的补丁项` 会直接停**：这几乎总是上游重构了锚点，
+需要改 `patches/*.py` 的锚点。改法见下节「锚点漂移」。
+
+## 版本与输入复用规则
+
+- 版本号自动取自 dmg 内目录名，再写进 `runtime.json` 的 `desktopVersion`。
+- `dl/linux-x64/` 的原生包只有在上游换了原生模块版本时才需要重取。判断依据：
+  比对 dmg 里 darwin 包的版本与已装 Linux 包版本。历史情况：
+  - 0.2.1-rc.5 → 0.2.2-rc.1：**全部未变**（sharp 0.35.5 / libvips 1.3.4 /
+    sherpa 1.13.8 / koffi 3.1.1 / ripgrep 1.18.0 / addon-system 0.1.2 /
+    libreoffice 0.1.5），`dl/` 直接复用。
+  - Electron 也是 0.2.1-rc.5 起固定 44.7.0；Node 24.21.0 / Python 3.12.14 未变，
+    所以 `resources/runtime/primary-runtime` 从现有安装复制，省 528 MB 下载。
+- 真要重取原生包时按 `docs/AGENT_PROMPT_REBUILD.md` §3.4 的包名与版本操作。
+
+## 锚点漂移怎么修
+
+补丁是「精确字符串替换」，上游改了那行代码就命中不了。`patch-main.py` 的写法是
+硬匹配 + 计数校验（`sub(old, new, label)`），所以失配会明确报出来，不会静默打歪。
+
+0.2.2-rc.1 的实际漂移只有一处：
+
+```
+✗ 未应用：PlatformView 平台参数透传 (found 0, expected 1)
+```
+
+原因：上游给 `PlatformView` 构造函数加了第 4 个参数，三元表达式后面从 `);`
+变成了 `, (owner) =>`。修法是把锚点缩短到三元本身（它在整个 bundle 里唯一）：
+
+```python
+'process.platform === "win32" ? "win32" : "darwin"'
+```
+
+**原则**：锚点只取「语义上必须存在」的最短片段，不要连带后面的标点或参数。
+
+## 插件 peer 约束
+
+`dsh-app-boot` 加载插件时用 `semver.satisfies(range, runtimeVersion,
+{ includePrerelease: true })` 判定。注意是 `includePrerelease: true` ——
+用 npm 默认语义判断会得出相反结论。
+
+0.2.2-rc.1 的实测结果：15 个插件里只有 `@deepseek-harness-tui/dsh-tui@0.18.0`
+被挡（36 个 peer 全部精确锁到 0.2.1-rc.5），升到 **0.19.0** 即可。
+
+**盘查方法**：
+
+```bash
+cd ~/.dsh/profiles/desktop && node -e '
+const semver=require("semver"),fs=require("fs"),path=require("path");
+const b=JSON.parse(fs.readFileSync("package.json","utf8"));
+const RT=process.argv[1], OPT={includePrerelease:true};
+for(const p of b.dsh.profile.bundles){
+  const f=path.join("node_modules",p,"package.json"); if(!fs.existsSync(f))continue;
+  const d=JSON.parse(fs.readFileSync(f,"utf8"));
+  const peer=(d.peerDependencies||{}), eng=(d.engines||{}).dsh;
+  let bad=[];
+  if(eng!==undefined){ if(!semver.satisfies(RT,eng,OPT)) bad.push("engines.dsh "+eng); }
+  else for(const [n,r] of Object.entries(peer)){
+    if(n!=="@deepseek-ai/dsh"&&!n.startsWith("@deepseek-ai/dsh-"))continue;
+    if(!semver.satisfies(RT,r,OPT)) bad.push(n);
+  }
+  if(bad.length) console.log("✗",p,d.version,bad.length+" peers");
+}' 0.2.2-rc.1
+```
+
+## 破坏性变更记录
+
+### 0.2.2-rc.1
+
+- `@deepseek-ai/dsh-tool-subagent-control` **删掉了 `./list-agents` 子路径导出**，
+  把 `list_agents` 合进主入口（`apply` 里直接 `registerListAgents`）。
+  任何 preset 里单列
+  `name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'` 都会让整个 preset
+  `broken=tool-subagent-list-agents ... never started`。
+  → 删掉那一行即可（主入口已注册 `list_agents`，不会再重复）。
+  已改 `~/.dsh/profiles/desktop/node_modules/dsh-stack/preset/agent.cordis.yml`。
+- `dsh` 内部 `dump-config-<hash>.js` 的 hash 变了（`CxNkSYcK` → `DuXZcU0e`）。
+  任何写死该 hash 的脚本都会失效 —— `~/.dsh/tools/dump-profile.mjs` 与
+  `~/.dsh/verify-overrides.sh` 已改成前缀扫描。
+
+## 已知非问题
+
+- `desktop-product-telemetry ... $.serviceVersion missing required value` ——
+  旧版同样存在，telemetry 未激活，不影响功能。
+- GTK `Theme parsing error: 'color-mix' is not a valid color name` ——
+  系统 GTK 主题用了新版 CSS 语法，与应用无关。
+- 首启必须带独立 `--user-data-dir`，否则单实例锁会让新进程立刻退出。
+
+## 回滚
+
+```bash
+cd "$HOME/Applications/DSH Desktop"
+ln -s 0.2.1-rc.5-official current.new && mv -Tf current.new current
+```
+
+回滚后记得把 `~/.dsh/verify-overrides.sh` 的 `O3_PATCHED` 改回旧版 hash，
+否则自检会误报 DRIFT。

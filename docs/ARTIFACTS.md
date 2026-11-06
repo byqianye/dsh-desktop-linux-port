@@ -129,11 +129,16 @@ resources/
 - worker 运行在**载荷自带的 standalone Node** 上，不含 Chromium/GTK 符号空间；
 - 使用**独立私有依赖闭包**，与 app 解析路径彻底隔离；
 - 子进程环境被清理，仅保留 `PATH`/`HOME`/`LANG`/`TMPDIR`；
-- worker 崩溃只影响当次图片操作，客户端自动重启并在连续失败 3 次后熔断。
+- worker 崩溃只影响当次图片操作，客户端自动重启并在连续失败 3 次后熔断；
+- 源句柄按 **content digest 租约**管理：terminal 调用期间 pin 住，客户端淘汰时向
+  worker 发 `release`，worker 只回收空闲超过 60s 的句柄，并跳过 `busy` 与刚上传
+  5s 内的条目。多图并发不会再出现“句柄在 upload 与 run 之间被挤掉”，也就不会
+  被 `probeImage` 包装成 `Unsupported or malformed image data.`。
 
 实测：加载 shim 前后 `/proc/self/maps` 中**始终无 libvips**；
 `probeImage` / `detectImage` / `normalizeImage` 三条真实路径，
-以及 jpeg / png(alpha) / webp / gif 四种类型全部通过。
+jpeg / png(alpha) / webp / gif 四种类型全部通过；24 个不同源并发回归通过；
+独立压测 120 张不同图片 120 并发 0 失败。
 
 ### 2. 修复 Linux 托盘
 

@@ -181,7 +181,13 @@ python3 patches/patch-fingerprint.py \
 
 - 把真正的 `sharp` 移入 `node_modules/.sharp-native-backup/`；
 - 在 `resources/image-worker/` 下建立私有依赖闭包（standalone Node 读不了 asar）；
-- 安装替身包，使 `require("sharp")` 走到 out-of-process worker。
+- 安装替身包，使 `require("sharp")` 走到 out-of-process worker；
+- worker 按内容 digest 去重句柄、按空闲时间回收，客户端在 terminal 调用期间
+  pin 住源。多图并发不会再把在途源挤掉（旧版症状是偶发
+  `Unsupported or malformed image data.`）。
+
+脚本可重复执行：第二次安装会从 `.sharp-native-backup/sharp` 取原生包，不会把
+facade 复制进 worker 闭包；装完末尾会用自带 Node 跑一次 PNG 编解码自检。
 
 ⚠️ 打包前**务必删除** `node_modules/.sharp-native-backup/`，否则会白占体积。
 
@@ -319,6 +325,7 @@ qemu-aarch64-static -L <sysroot> out-arm64/resources/runtime/.../node -e "consol
 | `unsupported Electron runtime fingerprint` | `patch-fingerprint.py` 没打 |
 | 启动即 `EADDRINUSE 127.0.0.1:19387` | 已有一个实例在跑（应用固定用这个端口），先关掉 |
 | 图片一发就整个应用崩 | Sharp 替身包没装好，检查 `resources/image-worker/` |
+| 图片一多就报 `Unsupported or malformed image data.` | image-worker 是旧版句柄缓存（无 pin/去重）。重跑 `install-image-worker.sh`，再跑 `verify-image-worker.cjs`，确认输出 `facade 已包含句柄租约修复 (dsh-image-worker/2)` |
 | 侧栏折叠后无法展开 / 侧栏右缘缺口 / 文字发灰 | 均因 `backdrop-filter` 放在侧栏元素上（旧版缺陷）。现由独立层 `#dsh-mac-vibrancy` 承担模糊，且插在 `#root` 之前 + `z-index:-1` |
 | 内容区左上角露白、全屏布局不对 | 应用给 `_centerCol` 的 16px 圆角 + 缺全屏规则；已置零圆角并对齐 macOS 全屏（隐藏交通灯、折叠键靠左） |
 | 真全屏（niri 等平铺合成器）不隐藏交通灯 | 上游把 Linux 排除在事件注册与 preload 监听之外，且平铺合成器不报告全屏；已补视口自检 |

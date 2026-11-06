@@ -241,7 +241,9 @@ python3 "$P/patch-fingerprint.py" "$FP" 2>&1 | sed 's/^/  /' || fail "patch-fing
 
 # install-image-worker.sh 会把参数拼成 $ROOT/$TREE，所以必须传相对路径（不能传绝对路径）。
 "$B/install-image-worker.sh" "$(basename "$OUT_TREE")" x64 >/dev/null 2>&1 || fail "image-worker 安装失败"
-ok "Sharp 进程隔离已安装"
+grep -q 'dsh-image-worker/2' "$OUT_TREE/resources/image-worker/client.cjs" || fail "image-worker 客户端不是句柄租约版"
+grep -q 'SOURCE_GONE' "$OUT_TREE/resources/image-worker/worker.cjs" || fail "image-worker worker 不是句柄租约版"
+ok "Sharp 进程隔离已安装（句柄租约版）"
 
 # 标记普查：三个静默补丁若不生效，这里会抓到
 say "5b/8 补丁生效核验"
@@ -252,6 +254,14 @@ grep -q 'dsh-mac-chrome' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "
 grep -q 'dsh-kde-material' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "kde-material 未注入"
 grep -q 'dsh-fullscreen-reveal' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "fullscreen-reveal 未注入"
 ok "全部标记在位"
+
+# 图片链路回归：多图并发 + 四种格式 + 坏数据处理。旧版句柄缓存会在并发下
+# 丢掉仍在途的源，Host 把它包装成 "Unsupported or malformed image data."。
+say "5c/8 图片链路回归"
+DSH_DESKTOP_RESOURCES_DIR="$OUT_TREE/resources" ELECTRON_RUN_AS_NODE=1 \
+  timeout 180 "$OUT_TREE/deepseek-harness" "$B/image-worker-src/verify-image-worker.cjs" 2>&1 | sed 's/^/  /' \
+  || fail "图片链路回归失败（image-worker 句柄租约或隔离失效）"
+ok "图片链路回归通过"
 
 # ── 6. 越层改动重放（O3/O4）──────────────────────────────────────────────
 say "6/8 重放安装目录层越层改动"

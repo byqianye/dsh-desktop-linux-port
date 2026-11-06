@@ -97,8 +97,38 @@ function sourceImage(script) {
   }
   check('坏数据抛错而非崩溃', threw);
 
-  // 6) the isolation invariant that matters
+  // 6) regression: many distinct sources in flight at once must not lose handles.
+  //    The attachment layer fans images out with Promise.all; a small insertion-order
+  //    handle cache used to evict sources whose run frame was still queued, which the
+  //    Host reported as "Unsupported or malformed image data.".
+  const batch = JSON.parse(spawnSync(NODE, ['-e', `
+    const s = require(${JSON.stringify(VENDORED)});
+    (async () => {
+      const out = [];
+      for (let i = 0; i < 24; i++) {
+        const b = await s({ create: { width: 160 + i, height: 120 + i, channels: 3,
+          background: { r: (i * 37) % 256, g: (i * 91) % 256, b: (i * 53) % 256 } } })
+          .jpeg({ quality: 80 }).toBuffer();
+        out.push(b.toString('base64'));
+      }
+      process.stdout.write(JSON.stringify(out));
+    })();
+  `], { maxBuffer: 1 << 28 }).stdout.toString());
+  const concurrent = await Promise.all(batch.map(async (b64) => {
+    try {
+      const meta = await sharp(Buffer.from(b64, 'base64'), { failOn: 'error', limitInputPixels: false }).metadata();
+      return meta.format === 'jpeg' && meta.width > 0;
+    } catch {
+      return false;
+    }
+  }));
+  check('并发 24 个不同源不丢句柄', concurrent.every(Boolean), `${concurrent.filter(Boolean).length}/${concurrent.length}`);
+
+  // 7) the isolation invariant that matters
   check('全程本进程始终无 libvips', mapsHasVips() === false);
+
+  const revision = typeof sharp.__dshWorkerRevision === 'string' ? sharp.__dshWorkerRevision : '(old facade)';
+  check('facade 已包含句柄租约修复', revision === 'dsh-image-worker/2', revision);
 
   const status = typeof sharp.__dshWorkerStatus === 'function' ? sharp.__dshWorkerStatus() : null;
   if (status) console.log(`  worker pid=${status.pid} pending=${status.pending} failures=${status.failures}`);

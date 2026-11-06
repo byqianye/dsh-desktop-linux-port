@@ -9,6 +9,10 @@
  *
  * The chain is recorded as a list of `{ name, args }` steps and replayed in the worker,
  * so chainable Sharp methods keep working without enumerating them here.
+ *
+ * Source buffers are uploaded once and addressed by handle. Handles are leased:
+ * a source stays pinned while a terminal call is in flight, so the client's small
+ * handle cache can never evict the source another call is still waiting on.
  */
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -18,8 +22,11 @@ const { dirname, join } = require('node:path');
 const REQUEST_TIMEOUT_MS = Number(process.env.DSH_IMAGE_WORKER_TIMEOUT_MS ?? 120000);
 /** Give up after this many consecutive worker deaths; image work then fails fast. */
 const MAX_CONSECUTIVE_FAILURES = Number(process.env.DSH_IMAGE_WORKER_MAX_FAILURES ?? 3);
+/** Keep at most this many unpinned sources resident in the client cache. */
 const HANDLE_LIMIT = 8;
 const DEBUG = process.env.DSH_IMAGE_WORKER_DEBUG === '1';
+/** Identify this facade revision in support bundles and regression checks. */
+const WORKER_REVISION = 'dsh-image-worker/2';
 
 /** Methods that finish the chain instead of returning a new pipeline. */
 const TERMINALS = new Set(['toBuffer', 'toFile', 'metadata', 'stats']);
@@ -31,7 +38,12 @@ const state = {
   nextId: 1,
   pending: new Map(),
   inbound: Buffer.alloc(0),
+  /** digest -> { handle }, oldest first; only unpinned entries are evictable. */
   handles: new Map(),
+  /** digest -> number of terminal calls currently holding that source. */
+  pins: new Map(),
+  /** digest -> in-flight upload promise, so two callers never upload the same bytes twice. */
+  uploads: new Map(),
   failures: 0,
   tail: [],
 };
@@ -39,6 +51,10 @@ const state = {
 function note(entry) {
   state.tail.push(entry);
   while (state.tail.length > 20) state.tail.shift();
+}
+
+function digestOf(buffer) {
+  return createHash('sha256').update(buffer).digest('hex');
 }
 
 /**
@@ -141,6 +157,8 @@ function failAll(error) {
   }
   state.pending.clear();
   state.handles.clear();
+  state.pins.clear();
+  state.uploads.clear();
 }
 
 function drain() {
@@ -187,6 +205,9 @@ function deliver(header, payload) {
   state.pending.delete(header.id);
   clearTimeout(entry.timer);
   if (header.ok === true) {
+    // A completed exchange proves the worker is healthy again; only consecutive
+    // deaths should trip the circuit breaker.
+    state.failures = 0;
     entry.resolve({ json: decodeValue(header.json ?? null), payload });
     return;
   }
@@ -227,20 +248,82 @@ function request(kind, body, payload) {
   });
 }
 
-/** Upload source bytes once, then address them by handle while a ladder runs. */
-async function upload(buffer) {
-  const key = createHash('sha256').update(buffer).digest('hex');
-  const cached = state.handles.get(key);
-  if (cached !== undefined) return cached;
-  const { json } = await request('upload', {}, buffer);
-  const handle = json?.handle;
-  if (!Number.isInteger(handle)) throw new Error('image worker did not return a source handle');
-  if (state.handles.size >= HANDLE_LIMIT) {
-    const oldest = state.handles.keys().next();
-    if (!oldest.done) state.handles.delete(oldest.value);
+/** Best-effort release; a dead worker drops its cache with the process anyway. */
+function releaseHandle(handle) {
+  if (state.child === null) return;
+  try {
+    request('release', { handle }).catch(() => {});
+  } catch {
+    /* the worker may have exited between the check and the write */
   }
-  state.handles.set(key, handle);
-  return handle;
+}
+
+/**
+ * Keep the client's cache at HANDLE_LIMIT without ever evicting a source that an
+ * in-flight terminal call still needs. Pinned entries are skipped; if every entry is
+ * pinned the cache is allowed to grow until those calls finish.
+ */
+function evictHandles() {
+  while (state.handles.size > HANDLE_LIMIT) {
+    let victim;
+    for (const key of state.handles.keys()) {
+      if ((state.pins.get(key) ?? 0) === 0) {
+        victim = key;
+        break;
+      }
+    }
+    if (victim === undefined) return;
+    const entry = state.handles.get(victim);
+    state.handles.delete(victim);
+    if (entry !== undefined) releaseHandle(entry.handle);
+  }
+}
+
+/**
+ * Upload source bytes once and address them by handle.
+ *
+ * Concurrent callers share one upload promise, so one digest always maps to one worker
+ * handle and the client and worker caches stay in lockstep.
+ */
+function uploadInternal(key, buffer, force) {
+  if (force !== true) {
+    const cached = state.handles.get(key);
+    if (cached !== undefined) return Promise.resolve(cached.handle);
+    const inflight = state.uploads.get(key);
+    if (inflight !== undefined) return inflight;
+  }
+  const promise = request('upload', { digest: key, force: force === true }, buffer)
+    .then(({ json }) => {
+      const handle = json?.handle;
+      if (!Number.isInteger(handle)) throw new Error('image worker did not return a source handle');
+      state.handles.set(key, { handle });
+      evictHandles();
+      return handle;
+    })
+    .finally(() => {
+      if (state.uploads.get(key) === promise) state.uploads.delete(key);
+    });
+  state.uploads.set(key, promise);
+  return promise;
+}
+
+/** Pin one source for the duration of a terminal call. */
+async function acquire(buffer) {
+  const key = digestOf(buffer);
+  state.pins.set(key, (state.pins.get(key) ?? 0) + 1);
+  try {
+    return { key, handle: await uploadInternal(key, buffer, false) };
+  } catch (error) {
+    releasePin(key);
+    throw error;
+  }
+}
+
+function releasePin(key) {
+  const remaining = (state.pins.get(key) ?? 1) - 1;
+  if (remaining <= 0) state.pins.delete(key);
+  else state.pins.set(key, remaining);
+  evictHandles();
 }
 
 /** Options must survive JSON; reject anything that cannot cross the wire. */
@@ -265,6 +348,17 @@ function terminalArgs(name, args) {
   return {};
 }
 
+/** Shape one worker reply into the value Sharp would have returned. */
+function terminalResult(terminal, args, json, payload) {
+  if (terminal === 'metadata' || terminal === 'stats' || terminal === 'toFile') return json;
+  if (terminal === 'toBuffer') {
+    const options = args[0];
+    const wantsObject = options !== undefined && options !== null && options.resolveWithObject === true;
+    return wantsObject ? { data: payload, info: json?.info ?? {} } : payload;
+  }
+  return json;
+}
+
 /**
  * Build one immutable chain node.
  *
@@ -276,28 +370,42 @@ function terminalArgs(name, args) {
 function createPipeline(source, inputOptions, ops, format) {
   const finish = async (terminal, args) => {
     if (state.failures >= MAX_CONSECUTIVE_FAILURES) throw new Error('image worker unavailable');
-    const handle = await upload(source);
-    const descriptor = { name: terminal, ...terminalArgs(terminal, args) };
-    if (format !== null) {
-      descriptor.format = format.name;
-      descriptor.formatOptions = format.options ?? {};
+    const lease = await acquire(source);
+    try {
+      const descriptor = { name: terminal, ...terminalArgs(terminal, args) };
+      if (format !== null) {
+        descriptor.format = format.name;
+        descriptor.formatOptions = format.options ?? {};
+      }
+      const started = Date.now();
+      let reply;
+      try {
+        reply = await request('run', {
+          uploaded: true,
+          handle: lease.handle,
+          ops,
+          terminal: descriptor,
+          inputOptions,
+        });
+      } catch (error) {
+        // A handle can only disappear when the worker was replaced or its cache was
+        // swept. Re-upload once instead of surfacing a bogus "malformed image" error.
+        if (error.code !== 'SOURCE_GONE') throw error;
+        state.handles.delete(lease.key);
+        const handle = await uploadInternal(lease.key, source, true);
+        reply = await request('run', {
+          uploaded: true,
+          handle,
+          ops,
+          terminal: descriptor,
+          inputOptions,
+        });
+      }
+      if (DEBUG) note(`timing: ${terminal} ${String(Date.now() - started)}ms`);
+      return terminalResult(terminal, args, reply.json, reply.payload);
+    } finally {
+      releasePin(lease.key);
     }
-    const started = Date.now();
-    const { json, payload } = await request('run', {
-      uploaded: true,
-      handle,
-      ops,
-      terminal: descriptor,
-      inputOptions,
-    });
-    if (DEBUG) note(`timing: ${terminal} ${String(Date.now() - started)}ms`);
-    if (terminal === 'metadata' || terminal === 'stats' || terminal === 'toFile') return json;
-    if (terminal === 'toBuffer') {
-      const options = args[0];
-      const wantsObject = options !== undefined && options !== null && options.resolveWithObject === true;
-      return wantsObject ? { data: payload, info: json?.info ?? {} } : payload;
-    }
-    return json;
   };
 
   const pipeline = {
@@ -369,11 +477,15 @@ sharp.destroy = () => {
 };
 /** Diagnostics for support bundles: worker pid, in-flight requests, recent stderr. */
 sharp.__dshWorkerStatus = () => ({
+  revision: WORKER_REVISION,
   pid: state.child === null ? null : state.child.pid,
   pending: state.pending.size,
+  handles: state.handles.size,
+  pins: state.pins.size,
   failures: state.failures,
   tail: [...state.tail],
 });
+sharp.__dshWorkerRevision = WORKER_REVISION;
 
 module.exports = sharp;
 module.exports.default = sharp;

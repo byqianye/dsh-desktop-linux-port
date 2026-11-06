@@ -5,6 +5,64 @@
 
 ---
 
+## [3.3.0] — 2026-11-06 — 随上游重建 0.2.2-rc.1；修复多图并发误报
+
+### 修复 — 图片附件偶发 `Unsupported or malformed image data.`
+
+**症状**：聊天里连续读几张图（`read_image`）之后，本轮运行失败，界面只显示
+`本轮运行失败 Unsupported or malformed image data.`；重启应用后又恢复正常，
+但图片一多仍会复现。不是图片损坏，也不是模型或 provider 的问题。
+
+**根因**：`image-worker` 的源码句柄缓存是插入序 LRU，而且两端各有一份：
+
+- 客户端 `state.handles` 上限 8：添加第 9 个 digest 时直接删最旧的一条，
+  **不检查该源是否还有 terminal 调用在途**；
+- worker `HANDLES` 也是上限 8：每次 upload 都删最旧句柄，于是源可能在
+  `upload` 与 `run` 之间被删掉，worker 返回
+  `image worker: source bytes are no longer available`；
+- 同一 digest 的并发 upload 没有 in-flight 去重，会生成两个 worker 句柄，
+  而客户端只记住一个，两份缓存从此错位；之后某些图片会持续失败。
+
+`@deepseek-ai/dsh-attachment-local` 的 `probeImage()` 会把 worker 的任何错误
+统一包装成 `AttachmentError("Unsupported or malformed image data.", "INVALID_IMAGE")`，
+所以底层是“句柄丢了”，用户看到的却是“图片格式不对”。
+
+实测旧版在 16 并发、36 张附件下 **15/36 失败**，报错正是这一句；
+同一条链路在 1–2 并发下通常正常，因此很容易被误判为“偶发/某张图坏了”。
+
+**修法**（`image-worker-src/client.cjs` / `worker.cjs`）：
+
+- 客户端改为**按 digest 租约**：terminal 调用期间 pin 住源，淘汰只挑
+  `pins === 0` 的最旧条目；同一 digest 的并发 upload 合并为一个 Promise；
+- 淘汰时向 worker 发送 `release`，两端缓存保持同步；
+- worker 按 digest 去重，句柄按**空闲时间**（60s）回收，而不是插入序；
+  另有 `busy` 标记与 5s 最短年龄保护，刚上传、等待 `run` 的源不会被清掉；
+- 句柄真的丢失时 worker 返回 `code=SOURCE_GONE`，客户端自动重新上传并重试一次，
+  不再把内部错误冒泡成“图片格式错误”；
+- 一次成功响应会把连续失败计数清零，避免三次瞬时故障后永久禁用图片；
+- `install-image-worker.sh` 支持重复执行：第二次安装会从
+  `.sharp-native-backup/sharp` 取原生包，不再把 facade 复制进 worker 闭包；
+  安装末尾用自带 Node 对私有闭包做一次 PNG 编解码自检；
+- `verify-image-worker.cjs` 增加 24 个不同源并发回归与 facade 版本断言
+  （`dsh-image-worker/2`）；`upgrade-dsh.sh` 在 5c/8 步强制跑这项回归。
+
+**验证**：
+
+- `verify-image-worker.cjs`：13 项全过，含 24 并发不同源、四种图片类型、
+  坏数据抛错、Electron 进程无 libvips、facade 版本 `dsh-image-worker/2`；
+- 独立压测：120 张不同图片、120 并发 metadata + 编码 + 全量解码，0 失败；
+- 旧版同条件 16 并发即出现 `Unsupported or malformed image data.`，修复后同条件 0 失败；
+- 实机桌面端替换 worker 后，`read_image` 之后的下一轮模型请求正常，无复现。
+
+### 变更
+
+- `docs/UPGRADE-FLOW.md` 的漏装症状表增加“多图并发误报”一行；
+- `README.md` / `README.zh.md` 的 Sharp 隔离章节补充句柄租约说明与回归命令；
+- `~/.dsh/OVERRIDE-MANIFEST.md` 登记为 O5，`~/.dsh/verify-overrides.sh`
+  增加只读检查（升级后 O5 丢失会显形）。
+
+---
+
 ## [3.2.0] — 2026-10-31 — 随上游重建 `0.2.1-rc.5`
 
 上游从 `0.2.1-rc.2` 升级到 **0.2.1-rc.5**，整套 Linux 移植随之重建。

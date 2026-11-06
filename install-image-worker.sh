@@ -30,10 +30,27 @@ cp "$ROOT/image-worker-src/worker.cjs" "$WORKER/worker.cjs"
 # --------------------------------------------------- private sharp closure ---
 # Only what `sharp` needs to load libvips out of process: the JS package itself plus
 # the platform binaries and its two runtime dependencies.
+#
+# Re-running this script must not copy the facade into its own worker closure: after a
+# first install `$NM/sharp` is the facade, and its only file is `dist/index.cjs`. The
+# original native package always lives in `.sharp-native-backup/sharp` once installed.
 W="$WORKER/worker-modules/node_modules"
 rm -rf "$W/sharp" "$W/@img" "$W/detect-libc" "$W/semver"
 mkdir -p "$W/@img"
-cp -a "$NM/sharp" "$W/sharp"
+NATIVE_SHARP="$NM/sharp"
+if [ -d "$NM/.sharp-native-backup/sharp" ]; then
+  NATIVE_SHARP="$NM/.sharp-native-backup/sharp"
+fi
+if [ ! -f "$NATIVE_SHARP/dist/sharp.cjs" ]; then
+  echo "找不到原生 sharp：$NATIVE_SHARP 不是完整包（只有 facade？）" >&2
+  echo "请从上游 dmg / npm 重新解出 sharp 后再跑本脚本。" >&2
+  exit 1
+fi
+cp -a "$NATIVE_SHARP" "$W/sharp"
+if [ ! -f "$W/sharp/dist/sharp.cjs" ]; then
+  echo "worker 闭包里的 sharp 仍是 facade，拒绝继续" >&2
+  exit 1
+fi
 cp -a "$NM/@img/colour" "$W/@img/colour"
 case "$ARCH" in
   x64)
@@ -112,4 +129,20 @@ throw new Error(
 JS
 
 echo "  facade: $FACADE"
+
+# Smoke-test the private closure on the bundled Node before declaring success.
+NODE_BIN="$SRC/runtime/primary-runtime/dependencies/node/bin/node"
+if [ -x "$NODE_BIN" ]; then
+  "$NODE_BIN" -e '
+    const sharp = require(process.argv[1]);
+    sharp({ create: { width: 8, height: 8, channels: 3, background: "#123456" } })
+      .png().toBuffer()
+      .then((buf) => sharp(buf).metadata())
+      .then((md) => {
+        if (md.format !== "png" || md.width !== 8) throw new Error("bad metadata: " + JSON.stringify(md));
+        process.stdout.write("  worker 闭包自检: png " + md.width + "x" + md.height + "\n");
+      })
+      .catch((error) => { console.error("  worker 闭包自检失败: " + error.message); process.exit(1); });
+  ' "$W/sharp" || { echo "worker 闭包不可用" >&2; exit 1; }
+fi
 echo "  完成"

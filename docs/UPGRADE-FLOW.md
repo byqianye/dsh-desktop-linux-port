@@ -15,7 +15,7 @@
 | `patch-main` | 启动即 `desktop policy: unsupported platform` |
 | `patch-fingerprint` | `unsupported Electron runtime fingerprint` |
 | 补 `dsh-sandbox-windows-acl` | Agent 预设标准/PTC/创造三模式显示「加载失败」 |
-| `install-image-worker` | 贴图片时整个桌面端 SIGSEGV |
+| `install-image-worker` | 贴图片时整个桌面端 SIGSEGV；或图片一多偶发 `Unsupported or malformed image data.`（旧句柄缓存） |
 | `resources/tray.png` | 托盘空白 |
 | 重放 O3/O4 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function` |
 
@@ -30,7 +30,13 @@ cd ~/项目/deepseek-harness-desktop-linux
 ```
 
 脚本做八步：取 dmg → 核对原生模块版本 → 展开载荷 → 平台适配 → 打补丁 →
-重放 O3/O4 → 冒烟测试（真启动 + 官方四预设回归）→ 安装并切 current。
+重放 O3/O4 → 冒烟测试（真启动 + 官方四预设回归 + image-worker 图片链路回归）→
+安装并切 current。
+
+> 图片链路回归（5c/8）会跑 `image-worker-src/verify-image-worker.cjs`：四种格式、
+> 24 个不同源并发、坏数据、Electron 进程无 libvips、facade 版本
+> `dsh-image-worker/2`。这项失败通常意味着 `install-image-worker.sh` 没装好，
+> 或 worker 闭包被重复安装成了 facade。
 
 **遇到 `✗ 有未命中的补丁项` 会直接停**：这几乎总是上游重构了锚点，
 需要改 `patches/*.py` 的锚点。改法见下节「锚点漂移」。

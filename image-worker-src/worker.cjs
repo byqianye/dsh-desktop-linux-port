@@ -10,7 +10,12 @@
  *
  * Wire format over stdio, both directions:
  *   [4-byte LE uint32 header length][header JSON (utf8)][optional payload bytes]
+ *
+ * Sources are addressed by handle. Uploads are deduplicated by content digest, and a
+ * handle is only evicted after it has been idle for HANDLE_TTL_MS, so a handle cannot
+ * disappear while another request is still using it.
  */
+const { createHash } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
@@ -34,8 +39,17 @@ const sharp = resolveSharp();
 
 /** Bounded cache of uploaded sources, addressed by handle; the client reuses them. */
 const HANDLES = new Map();
-const MAX_HANDLES = 8;
+/** Content digest -> handle, so uploading the same bytes twice never creates a second handle. */
+const DIGESTS = new Map();
+const MAX_HANDLES = 64;
+/** Resident-byte cap; the TTL sweep usually keeps the cache far below it. */
+const MAX_HANDLE_BYTES = 512 * 1024 * 1024;
+/** Idle time after which a handle is safe to drop: no live request can be that old. */
+const HANDLE_TTL_MS = 60_000;
+/** A freshly uploaded handle may be waiting for its run frame; never sweep it this young. */
+const HANDLE_MIN_AGE_MS = 5_000;
 let nextHandle = 1;
+let residentBytes = 0;
 
 /** Buffers travel as tagged base64 inside JSON so the client can revive them. */
 function encodeValue(value) {
@@ -62,15 +76,75 @@ function serializeError(error) {
   };
 }
 
-function rememberHandle(buffer) {
-  const handle = nextHandle++;
-  HANDLES.set(handle, buffer);
-  while (HANDLES.size > MAX_HANDLES) {
-    const oldest = HANDLES.keys().next();
-    if (oldest.done) break;
-    HANDLES.delete(oldest.value);
+/**
+ * Drop handles that have been idle longer than HANDLE_TTL_MS.
+ *
+ * Eviction is age-based rather than insertion-based on purpose: the client holds a
+ * source handle from upload until its terminal reply, so a handle younger than the TTL
+ * may still be referenced by an in-flight request. A hard cap only applies after the
+ * age sweep, which means it can never fire under normal DSH concurrency.
+ */
+function forgetEntry(handle, entry) {
+  HANDLES.delete(handle);
+  residentBytes -= entry.buffer.byteLength;
+  if (DIGESTS.get(entry.digest) === handle) DIGESTS.delete(entry.digest);
+}
+
+function sweepHandles() {
+  const now = Date.now();
+  for (const [handle, entry] of HANDLES) {
+    if (now - entry.at <= HANDLE_TTL_MS) continue;
+    forgetEntry(handle, entry);
   }
+  // The caps are a backstop for a client that never sends `release`. Never evict a
+  // handle that a run request is currently using, and never one uploaded moments ago
+  // that may be waiting for its run frame.
+  while (HANDLES.size > MAX_HANDLES || residentBytes > MAX_HANDLE_BYTES) {
+    let victim;
+    for (const [handle, entry] of HANDLES) {
+      if (entry.busy === true || now - entry.at < HANDLE_MIN_AGE_MS) continue;
+      victim = handle;
+      break;
+    }
+    if (victim === undefined) break;
+    const entry = HANDLES.get(victim);
+    forgetEntry(victim, entry);
+  }
+}
+
+function rememberHandle(buffer, force) {
+  const digest = createHash('sha256').update(buffer).digest('hex');
+  if (force !== true) {
+    const existing = DIGESTS.get(digest);
+    if (existing !== undefined) {
+      const entry = HANDLES.get(existing);
+      if (entry !== undefined) {
+        entry.at = Date.now();
+        return existing;
+      }
+      DIGESTS.delete(digest);
+    }
+  } else {
+    const existing = DIGESTS.get(digest);
+    if (existing !== undefined) {
+      const entry = HANDLES.get(existing);
+      // A forced re-upload must not delete a handle that another request is still
+      // using; leave that orphan to the TTL sweep.
+      if (entry === undefined || entry.busy !== true) forgetHandle(existing);
+    }
+  }
+  const handle = nextHandle++;
+  HANDLES.set(handle, { buffer, digest, at: Date.now(), busy: false });
+  residentBytes += buffer.byteLength;
+  DIGESTS.set(digest, handle);
+  sweepHandles();
   return handle;
+}
+
+function forgetHandle(handle) {
+  const entry = HANDLES.get(handle);
+  if (entry === undefined) return;
+  forgetEntry(handle, entry);
 }
 
 /**
@@ -133,19 +207,38 @@ async function runTerminal(request, buffer) {
 
 async function handleFrame(header, payload) {
   if (header.kind === 'upload') {
-    return { header: { id: header.id, ok: true, json: { handle: rememberHandle(payload) } } };
+    return {
+      header: { id: header.id, ok: true, json: { handle: rememberHandle(payload, header.force === true) } },
+    };
   }
   if (header.kind === 'release') {
-    HANDLES.delete(header.handle);
+    forgetHandle(header.handle);
     return { header: { id: header.id, ok: true, json: null } };
   }
   if (header.kind === 'ping') {
     return { header: { id: header.id, ok: true, json: { pid: process.pid, versions: process.versions } } };
   }
   if (header.kind !== 'run') throw new Error(`image worker: unsupported request kind ${String(header.kind)}`);
-  const buffer = header.uploaded === true ? HANDLES.get(header.handle) : payload;
-  if (!Buffer.isBuffer(buffer)) throw new Error('image worker: source bytes are no longer available');
-  const result = await runTerminal(header, buffer);
+  const entry = header.uploaded === true ? HANDLES.get(header.handle) : undefined;
+  const buffer = header.uploaded === true ? entry?.buffer : payload;
+  if (!Buffer.isBuffer(buffer)) {
+    const error = new Error('image worker: source bytes are no longer available');
+    error.code = 'SOURCE_GONE';
+    throw error;
+  }
+  if (entry !== undefined) {
+    entry.at = Date.now();
+    entry.busy = true;
+  }
+  let result;
+  try {
+    result = await runTerminal(header, buffer);
+  } finally {
+    if (entry !== undefined) {
+      entry.at = Date.now();
+      entry.busy = false;
+    }
+  }
   return {
     header: {
       id: header.id,

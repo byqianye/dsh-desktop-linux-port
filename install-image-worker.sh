@@ -79,7 +79,8 @@ if [ -d "$NM/sharp" ] && [ ! -d "$NM/.sharp-native-backup/sharp" ]; then
   mkdir -p "$NM/.sharp-native-backup"
   mv "$NM/sharp" "$NM/.sharp-native-backup/sharp"
 fi
-SHARP_VER="$(python3 -c "import json; print(json.load(open('$W/sharp/package.json'))['version'])" 2>/dev/null || echo 0.35.5)"
+SHARP_VER="$(python3 -c "import json; print(json.load(open('$W/sharp/package.json'))['version'])" 2>/dev/null)" \
+  || { echo "读不到 $W/sharp/package.json 的版本（原生包不完整？）" >&2; exit 1; }
 FACADE="$NM/sharp"
 mkdir -p "$FACADE/dist"
 cat > "$FACADE/package.json" <<JSON

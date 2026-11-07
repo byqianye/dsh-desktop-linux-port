@@ -5,6 +5,67 @@
 
 ---
 
+## [3.4.0] — 2026-11-07 — 同步上游 `bfb6fc84`；工具链对齐官方 0.2.2-rc.1 做法
+
+上游在 11-07 13:46 推了 `bfb6fc84`「适配 0.2.2-rc.1（PlatformView 补丁兼容新签名，
+更新脚本与文档版本检测）」。本地在 11-06 已独立完成同一版本适配（`1f28e915`），
+两边从 `147c5d7b` 分叉：本地 3 个提交、上游 1 个提交。本次按**逐文件对方法**合并，
+不整段覆盖。
+
+### 吸收 — 上游确实更稳的地方
+
+| 文件 | 上游做法 | 为什么吸收 |
+|---|---|---|
+| `patches/patch-main.py` | PlatformView 锚点要求「恰好一处」且必须落在 `new DesktopPlatformView(` 实参内 | 本地只校验「锚点唯一」，锚点若被上游挪到别处同名三元上会**改错地方**。合入时改成括号范围判定，兼容跨行调用（上游用行内判定） |
+| `install-image-worker.sh` | 支持绝对路径；facade 版本从原生 `sharp/package.json` 读 | 本地靠 `basename` 绕路（受 cwd 影响）；facade 版本**写死 0.35.4，而上游已升到 0.35.5** |
+| `swap-native-linux.sh` | `dsh-sandbox-windows-acl` 版本不符也重装（原来只在缺失时装） | dmg 自带旧版本时会静默留下版本不符，症状是官方四预设 roster 全 broken，不报启动错误 |
+| `build-linux-ready-archive.sh` | —（本地修）| 上游把 `swap-native-linux.sh` 实参改成 `app.asar.unpacked`，但 base 分支里旧调用传的是 `.../unpacked/dsh`，**多套了一层 `dsh/`，`node_modules` 直接找不到** —— 这条打包路径此前是坏的 |
+| `build-packages.sh` | rpm 描述里的 Electron 版本从构建树 `version` 文件读 | 写死 `44.4.5`，与实际的 44.7.0 不符 |
+| `verify-launch-x64.sh` | 用 glob 找产物、4 种格式、deb 支持 `data.tar.zst` | 原先写死 `0.2.0-rc.2` 文件名，还测早已不产出的 `system.deb`，等于跑不起来 |
+| `README*.md` / `docs/AGENT_PROMPT*` | 版本号、原生包精确版本表、zstd 系统要求、`swap` 实参说明 | 本地文档还停在 44.4.5 / 0.2.1-rc.2 |
+
+### 保留 — 本地比上游强的部分
+
+- `upgrade-dsh.sh` 一条命令升级（8 步，含回滚点、O3/O4 重放、四预设回归）；
+- `image-worker-src/` 句柄租约（`dsh-image-worker/2`、`SOURCE_GONE` 重传）——
+  上游仍是插入序 LRU 缓存，多图并发会误报 `Unsupported or malformed image data.`；
+- `install-image-worker.sh` 可重复执行（`.sharp-native-backup` 回读）+ 装完 PNG 自检。
+
+### 修复 — 本轮自查发现
+
+- **facade 版本失真**：实机与构建树里 `sharp/package.json` 都写 `0.35.4`，原生包实为
+  `0.35.5`；`client.cjs` 的 `sharp.versions` 也是硬编码。改为从 worker 私有闭包读版本，
+  实测输出 `{ sharp: '0.35.5+dsh-worker', vips: 'isolated' }`。
+- **仓库误纳构建产物**：`work/`（解包 dmg，1.0G，6457 文件）与 `out-0.2.2-rc.1/`
+  （构建树，1.2G，32715 文件）被提交进版本库，`.git` 涨到 672M，任何 diff/合并都被
+  3.9 万条目淹没。已 `git rm --cached` 并补 `.gitignore`（`/work/`、`/out-*/`、`/.tmp-*/`）。
+- **打包暂存区**：`build-linux-ready-archive.sh` 原来无条件用 `/tmp`（本机是 16G tmpfs，
+  1.3G 应用树全进内存）；改为与仓库同盘，仅当文件系统不支持符号链接时才退回 `/tmp`。
+
+### 新增 — 防止下次再「上游更新了不知道」
+
+- `upgrade-dsh.sh --check` 现在同时报**工具链**是否落后 `origin/main`；
+- 第 4 步断言 `dsh-sandbox-windows-acl` 版本 == `dsh-sandbox-local`；
+- 第 5 步断言 facade 的 sharp 版本 == `.sharp-native-backup` 里的原生版本；
+- `docs/UPGRADE-FLOW.md` 增加「工具链自身也要跟着上游走」：合并方式、冲突处理原则、
+  合并后必须仍在的四项判据。
+
+### 验证
+
+- `patch-main.py` 对 **dmg 原始 `lib/main.js`**（未打补丁，820712 字节）全量通过：
+  15 项补丁全命中，其中 `PlatformView 平台参数透传` ✓；
+- 反向用例两个都**按预期失败**：调用被改名 → `三元命中 1 处，DesktopPlatformView 调用 0 处`；
+  别处插入同形三元 → `三元命中 2 处`；
+- `install-image-worker.sh <绝对路径> x64` 幂等重跑：闭包 121 文件 / 20M，
+  `worker 闭包自检: png 8x8`，facade 版本 → `0.35.5`；
+- `verify-image-worker.cjs` 13 项全过（24 并发不同源 24/24、坏数据抛错、进程内无 libvips、
+  句柄租约版本断言）；
+- `python3 -m unittest discover -s tests -p 'test_*.py'`：12 项 OK；
+- `bash -n` 全部脚本通过；`build-linux-ready-archive.sh` 干跑选中
+  `DeepSeek Harness 0.2.2-rc.1-arm64`（不是 `others/dmg` 里遗留的 0.2.1-rc.5）。
+
+---
+
 ## [3.3.0] — 2026-11-06 — 随上游重建 0.2.2-rc.1；修复多图并发误报
 
 ### 修复 — 图片附件偶发 `Unsupported or malformed image data.`

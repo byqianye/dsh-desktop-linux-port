@@ -16,7 +16,7 @@
  */
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 
 const REQUEST_TIMEOUT_MS = Number(process.env.DSH_IMAGE_WORKER_TIMEOUT_MS ?? 120000);
@@ -460,7 +460,21 @@ function sharp(input, options) {
 sharp.cache = () => undefined;
 sharp.concurrency = () => 1;
 sharp.simd = () => false;
-sharp.versions = { sharp: '0.35.4+dsh-worker', vips: 'isolated' };
+/** 真实 sharp 版本：从 worker 私有闭包读，避免上游升版后这里还写死旧号。 */
+function nativeSharpVersion() {
+  for (const candidate of [
+    join(__dirname, 'worker-modules', 'node_modules', 'sharp', 'package.json'),
+    join(__dirname, '..', 'app', 'dsh', 'node_modules', '.sharp-native-backup', 'sharp', 'package.json'),
+  ]) {
+    try {
+      if (existsSync(candidate)) return JSON.parse(readFileSync(candidate, 'utf8')).version;
+    } catch {
+      /* 下一个候选 */
+    }
+  }
+  return 'unknown';
+}
+sharp.versions = { sharp: `${nativeSharpVersion()}+dsh-worker`, vips: 'isolated' };
 sharp.format = {};
 sharp.queue = { on: () => undefined };
 /** Terminate the worker; used on shutdown so no orphan process outlives the shell. */

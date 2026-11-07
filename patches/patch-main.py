@@ -3,7 +3,8 @@
 
 Usage: patch-main.py <path-to-resources/app/lib/main.js>
 
-Patches (all verified against the 0.2.0-rc.2 bundle):
+Patches (originally written against 0.2.0-rc.2; verified against 0.2.1-rc.5
+and 0.2.2-rc.1):
   1. platform allowlist: accept linux (was win32/darwin only -> threw on Linux)
   2. x-client-platform: report desktop-linux instead of falling through to mac
   3. DesktopPlatformView platform argument: pass linux through
@@ -62,14 +63,24 @@ def main() -> int:
     )
 
     # 3) platform view argument ---------------------------------------------
-    # 0.2.2 给 PlatformView 的构造函数加了第 4 个参数（blocked），三元后面
-    # 不再是 `);` 而是 `, (owner) =>`。所以锚点只取三元本身 —— 它在整个
-    # bundle 里唯一，且调用形态变化（加参数 / 换参数顺序）不影响命中。
-    sub(
-        'process.platform === "win32" ? "win32" : "darwin"',
-        'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"',
-        'PlatformView 平台参数透传',
-    )
+    # 0.2.2 给 DesktopPlatformView 的构造函数加了第 4 个参数（overlay blocked
+    # 回调），三元后面不再是 `);` 而是 `, (owner) =>`。所以只拿三元本身当锚点：
+    # 它在整个 bundle 里唯一，上游往后增删参数都不影响命中。
+    # 但「唯一」不等于「命中对地方」—— 还要确认它落在 DesktopPlatformView 的
+    # 实参括号内，否则宁可不打并报错，也不要改到别处同名三元上。
+    pv_old = 'process.platform === "win32" ? "win32" : "darwin"'
+    pv_new = 'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"'
+    pv_hits = src.count(pv_old)
+    pv_call = src.find('new DesktopPlatformView(')
+    if pv_hits != 1 or pv_call == -1:
+        missing.append(
+            f'PlatformView 平台参数透传 (三元命中 {pv_hits} 处，DesktopPlatformView 调用 {src.count("new DesktopPlatformView(")} 处)'
+        )
+    elif not (pv_call < (pv_at := src.index(pv_old)) < src.find(');', pv_call)):
+        missing.append('PlatformView 平台参数透传 (锚点不在 DesktopPlatformView 实参内)')
+    else:
+        src = src.replace(pv_old, pv_new)
+        done.append('PlatformView 平台参数透传')
 
     # 4) + 5) helpers --------------------------------------------------------
     anchor = None

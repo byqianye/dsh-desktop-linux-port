@@ -62,6 +62,9 @@ else
   [ -f "$DMG" ] && local_len="$(stat -c%s "$DMG")"
   if [ -n "$remote_len" ] && [ "$remote_len" = "$local_len" ]; then
     info "本地 dmg 已是官方当前版本（${local_len} 字节），跳过下载"
+  elif [ "$MODE" = check ] && [ -f "$DMG" ]; then
+    # --check 不该为了比版本号去拉 260MB：拿不到远端长度就用本地 dmg 读版本
+    info "取不到远端大小（离线或被墙？），改用本地 dmg 比对版本"
   else
     info "官方 dmg 已变化（本地 ${local_len} → 远端 ${remote_len:-未知}），下载中…"
     curl -fL --progress-bar -o "$DMG.part" "$DMG_URL" || fail "下载失败"
@@ -91,6 +94,16 @@ if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ]; then
   exit 2
 fi
 if [ "$MODE" = check ]; then
+  # 上游应用没动，不代表工具链没动：补丁锚点、原生包版本、安装脚本都可能已修正。
+  if git -C "$B" rev-parse --git-dir >/dev/null 2>&1; then
+    timeout 25 git -C "$B" fetch -q origin 2>/dev/null || info "（无法访问 origin，跳过工具链检查）"
+    behind="$(git -C "$B" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+    if [ "${behind:-0}" -gt 0 ]; then
+      info "!! 工具链落后上游 $behind 个提交：先 git merge origin/main 再升级（新版补丁/脚本可能已修掉你正踩的坑）"
+    else
+      ok "工具链与 origin/main 一致"
+    fi
+  fi
   if [ "$NEW_VER" = "$CUR_VER" ]; then
     ok "已是最新: $CUR_VER"
     exit 2
@@ -183,6 +196,13 @@ say "4/8 平台适配"
 
 if [ "$REUSE_DL" = 1 ]; then
   "$B/swap-native-linux.sh" "$OUT_TREE/resources/app" "$DL/linux-x64" x64 || fail "原生模块替换失败"
+  # dsh-sandbox-windows-acl 是 dsh-sandbox-local 的静态 import，版本必须严格跟随。
+  # 旧版脚本只在「缺失」时补装，dmg 里带着旧版本时会静默留下版本不符 —— 表现是
+  # 官方四预设 roster 全 broken，而不是启动失败，很难联想到这里。
+  ACL_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+  SBOX_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-local/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+  [ "$ACL_VER" = "$SBOX_VER" ] || fail "dsh-sandbox-windows-acl 版本 $ACL_VER ≠ dsh-sandbox-local $SBOX_VER"
+  ok "sandbox-acl 版本对齐（$ACL_VER）"
 else
   fail "dl/linux-x64 不完整，需按 docs/AGENT_PROMPT_REBUILD.md §3.4 补齐"
 fi
@@ -239,10 +259,14 @@ ok "平台补丁完成"
 FP="$OUT_TREE/resources/app/dsh/node_modules/node-addon-require-builtin-linux-x64-gnu/prebuilt/linux-x64-gnu-napi-v9.node"
 python3 "$P/patch-fingerprint.py" "$FP" 2>&1 | sed 's/^/  /' || fail "patch-fingerprint 失败"
 
-# install-image-worker.sh 会把参数拼成 $ROOT/$TREE，所以必须传相对路径（不能传绝对路径）。
-"$B/install-image-worker.sh" "$(basename "$OUT_TREE")" x64 >/dev/null 2>&1 || fail "image-worker 安装失败"
+# 传绝对路径（脚本已支持），避免受当前工作目录影响。
+"$B/install-image-worker.sh" "$OUT_TREE" x64 >/dev/null 2>&1 || fail "image-worker 安装失败"
 grep -q 'dsh-image-worker/2' "$OUT_TREE/resources/image-worker/client.cjs" || fail "image-worker 客户端不是句柄租约版"
 grep -q 'SOURCE_GONE' "$OUT_TREE/resources/image-worker/worker.cjs" || fail "image-worker worker 不是句柄租约版"
+# facade 的版本号必须跟着真正的 sharp 走，否则诊断时看到的版本是假的。
+FACADE_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/sharp/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+NATIVE_SHARP_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/.sharp-native-backup/sharp/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+[ "$FACADE_VER" = "$NATIVE_SHARP_VER" ] || fail "sharp facade 版本 $FACADE_VER ≠ 原生 sharp $NATIVE_SHARP_VER"
 ok "Sharp 进程隔离已安装（句柄租约版）"
 
 # 标记普查：三个静默补丁若不生效，这里会抓到

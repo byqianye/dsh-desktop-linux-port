@@ -135,3 +135,43 @@ ln -s 0.2.1-rc.5-official current.new && mv -Tf current.new current
 
 回滚后记得把 `~/.dsh/verify-overrides.sh` 的 `O3_PATCHED` 改回旧版 hash，
 否则自检会误报 DRIFT。
+
+## 工具链自身也要跟着上游走
+
+本仓库是上游 `macOS-Terminal/deepseek-harness-desktop-linux` 的克隆 + 本地增强。
+**上游升版时改的往往正是你正在踩的坑**（补丁锚点、原生包版本、脚本参数），
+所以「应用没新版」不等于「不用同步」：
+
+```bash
+./upgrade-dsh.sh --check     # 同时报：应用版本 + 工具链是否落后 origin/main
+```
+
+跟进方式（别把本地增强覆盖掉）：
+
+```bash
+cd ~/项目/deepseek-harness-desktop-linux
+git fetch origin && git merge origin/main
+python3 -m unittest discover -s tests -p 'test_*.py'
+```
+
+冲突只会出现在两边都动过的文件，按「本地增强优先、上游修正吸收」处理：
+
+| 文件 | 处理原则 |
+|---|---|
+| `patches/patch-main.py` | 上游的锚点校验更严 → 吸收；本地「只取三元当锚点」的写法更耐上游改签名 → 保留，两者可并存 |
+| `install-image-worker.sh` | 上游的绝对路径支持、动态 sharp 版本 → 吸收；本地的 `.sharp-native-backup` 回读与 PNG 自检 → 保留 |
+| `README*.md` / `docs/*` | 上游的版本号与依赖表更新 → 吸收；本地 image-worker 句柄租约段落 → 保留 |
+| `upgrade-dsh.sh` / `docs/UPGRADE-FLOW.md` | 上游没有，**不能丢** |
+
+同步后必须四项仍在（缺一项就是没合好）：
+
+| 项 | 判据 |
+|---|---|
+| 一条命令升级 | `./upgrade-dsh.sh --check` 能跑 |
+| image-worker 句柄租约 | `grep -q dsh-image-worker/2 resources/image-worker/client.cjs` |
+| 安装脚本可重复执行 | `install-image-worker.sh` 里有 `.sharp-native-backup` 分支与 PNG 自检 |
+| O3/O4 重放 | `upgrade-dsh.sh` 第 6 步存在 |
+
+> 本地比上游强的两处（上游目前没有）：**image-worker 句柄租约**（修多图并发误报）与
+> **`upgrade-dsh.sh` 一条命令升级**。若哪天回上游 PR，这两项是主要增量。
+

@@ -18,6 +18,7 @@
 | `install-image-worker` | 贴图片时整个桌面端 SIGSEGV；或图片一多偶发 `Unsupported or malformed image data.`（旧句柄缓存） |
 | `resources/tray.png` | 托盘空白 |
 | 重放 O3/O4/O7 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function`；托盘没有「重启」 |
+| `refresh-desktop-entry` | 任务栏/跳转列表里应用自称升级前的旧版本号（看起来像没升级成功） |
 
 ## 用法
 

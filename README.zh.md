@@ -40,6 +40,7 @@ dsh-desktop-linux-source/
 ├── trim-app-tree.sh             裁剪应用树（去 lproj、无用 runtime）
 ├── install-image-worker.sh      把 Sharp 替身包装入某个应用树
 ├── verify-launch-x64.sh         四种格式逐个解包并实测启动
+├── refresh-desktop-entry.sh     桌面项/启动器注释里的版本号刷成 current（升级第 8b 步）
 ├── tools/unpack-asar.py         app.asar → resources/app 目录
 ├── tests/                       补丁脚本单元测试（python3 -m unittest discover -s tests -p 'test_*.py'）
 ├── docs/

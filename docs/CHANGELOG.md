@@ -5,6 +5,36 @@
 
 ---
 
+## [未发布] — 桌面项/启动器的版本号跟随 current
+
+`~/.local/share/applications/dsh-desktop.desktop` 的 `Comment` 写着
+「官方 DeepSeek Harness 0.2.1-rc.5 的 Linux 重打包版」，但 `current` 早就指向
+0.2.2-rc.1。这一行是描述、不是指针：`Exec` 走启动器、启动器走 `current/`，升级后
+启动路径自动正确，唯独这句描述留在旧版本 —— 于是应用在任务栏、KDE 跳转列表里
+一直自称 0.2.1-rc.5，看上去像升级没成功。
+
+仓库里此前没有任何脚本生成这个文件（它是 11-04 手工写的），所以每次升级都不会更新。
+
+### 变更
+
+- 新增 `refresh-desktop-entry.sh`：把桌面项 `Comment` 与启动器注释里的版本号
+  刷成 `current` 的 `package.json`（或显式传入的版本）。只改那两行的版本号，
+  `Exec` / `Icon` / `Categories` 等属于用户环境的键一个字节都不动。
+  目标文件缺失时非零退出 —— 那是"没做成"，不是"无需做"。
+  版本号先过字符集校验（`[0-9A-Za-z.-]`）再进 sed，避免替换侧被注入。
+- `upgrade-dsh.sh` 新增 8b 步调用它，升级完自动刷新并跑 `update-desktop-database`。
+- 新增 `tests/test_refresh_desktop_entry.py`（7 例）：`--check` 只报不写、
+  版本取自 current、其余键不变（逐行比对只有 1 行变化）、幂等、
+  显式版本优先、缺目标非零退出、恶意版本被拒。
+
+### 实测
+
+- 本机已刷新：`Comment=官方 DeepSeek Harness 0.2.2-rc.1 的 Linux 重打包版`，
+  启动器注释 `# 0.2.2-rc.1-official 起使用官方 deepseek-harness 可执行文件`；
+  `--check` 从 DRIFT(1) 转为一致(0)，重跑输出「已是 0.2.2-rc.1」。
+
+---
+
 ## [未发布] — 托盘「重启」项进入构建期补丁
 
 此前会话内重启靠插件 `@czy1326/dsh-restart-button`：头部按钮 + 一份惰性的

@@ -378,6 +378,15 @@ else
   info "--keep：未切换 current，产物在 $TARGET"
 fi
 
+# 桌面项/启动器的版本号是手写描述，不会跟 current 软链走。不刷新的话，任务栏与
+# 跳转列表会一直自称升级前的版本 —— 而它看上去像"没升级成功"。
+say "8b/8 刷新桌面项与启动器版本号"
+if [ -x "$B/refresh-desktop-entry.sh" ]; then
+  "$B/refresh-desktop-entry.sh" "$NEW_VER" 2>&1 | sed 's/^/  /'
+else
+  info "跳过（refresh-desktop-entry.sh 不存在）"
+fi
+
 # 越层改动登记值随构建变化，更新后自检才不会误报
 say "收尾：更新越层改动登记"
 if [ -f "$HOME/.dsh/verify-overrides.sh" ]; then

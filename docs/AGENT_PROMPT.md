@@ -38,7 +38,7 @@ https://github.com/macOS-Terminal/deepseek-harness-desktop-linux
 
 ```
 patches/                          补丁脚本（核心资产）
-  patch-main.py                   平台准入 / 资源根 / 托盘 / 窗口 IPC（14 项）
+  patch-main.py                   平台准入 / 资源根 / 托盘（含重启项）/ 窗口 IPC（15 项）
   patch-titlebar.py               隐藏原生标题栏
   patch-mac-chrome.py             macOS 风格装饰（自动串联下面三个）
   patch-kde-material.py           KDE 不透明回退 + X11 模糊请求

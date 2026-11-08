@@ -5,6 +5,38 @@
 
 ---
 
+## [未发布] — 托盘「重启」项进入构建期补丁
+
+此前会话内重启靠插件 `@czy1326/dsh-restart-button`：头部按钮 + 一份惰性的
+`scripts/patch-asar.cjs`（按字节长度原地改写 `app.asar` 的 `lib/main.js`）来加托盘项。
+那条路只认 0.2.1-rc.2/rc.3 的 `main.js` 指纹，对本机 0.2.2-rc.1 直接报
+`this build is not supported`，所以托盘里从来没有重启项。
+
+### 变更
+
+- `patches/patch-main.py` 新增第 9 项：托盘菜单在「打开」与「退出」之间插入
+  「重启 DeepSeek Harness」（文案取 `messages.restartApplication` + `messages.aboutProduct`，
+  随界面语言走），点击走 `app.relaunch()` + 已有的 `quitWithoutConfirmation()` ——
+  与上游崩溃恢复用的是同一条退出路径，`finishQuit` 的 drain 照常执行，在途写入不会被截断。
+  `DesktopTray` 构造参数同步多一个 `restart` 回调；`quitting` 已为真时再点不重复拉进程。
+- 新增 `--tray-restart-only`：只打这一项，给已装好的树补托盘项时用。整套重跑会把其余 8 项
+  的锚点（已被自己改写）报成"未应用"，那是假警报。
+- `upgrade-dsh.sh` 的 5b 核验加入 `dsh-tray-restart` 标记：上游重构 `DesktopTray` 时
+  锚点失配会当场失败，而不是静默少一个菜单项。
+- 新增 `tests/test_tray_restart.py` + `tests/tray-restart-runtime.cjs`：用例跑的是
+  补丁后的真实字节 —— 从 `main.js` 切出 `DesktopTray` 类体塞进 vm，真实点击菜单项，
+  断言顺序（打开/分隔符/重启/退出）、中英文案、`relaunch` 一次且跳过退出确认、
+  `quitting` 下无动作、退出项仍只 `quit`。
+
+### 为什么不再用插件
+
+插件那半边的托盘能力本质是「对成品 main.js 做事后字节补丁」，与构建期补丁做的是同一件事，
+却多出一层版本指纹维护和一条 asar 改写风险。托盘菜单由主进程构造，插件（profile 层）
+根本够不到 —— 要做就必须动 `main.js`，那就应该由构建期补丁统一负责，升级时和其余 8 项
+一起重打、一起核验。
+
+---
+
 ## [3.4.0] — 2026-11-07 — 同步上游 `bfb6fc84`；工具链对齐官方 0.2.2-rc.1 做法
 
 上游在 11-07 13:46 推了 `bfb6fc84`「适配 0.2.2-rc.1（PlatformView 补丁兼容新签名，

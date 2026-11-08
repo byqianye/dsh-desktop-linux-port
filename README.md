@@ -23,7 +23,7 @@
 ```
 dsh-desktop-linux-source/
 ├── patches/                     逆向/适配补丁（按顺序执行）
-│   ├── patch-main.py            平台准入、resources 根、打包态判定、托盘、窗口控制 IPC
+│   ├── patch-main.py            平台准入、resources 根、打包态判定、托盘（含重启项）、窗口控制 IPC
 │   ├── patch-titlebar.py        隐藏原生标题栏（历史版本，被 patch-mac-chrome 取代）
 │   ├── patch-fingerprint.py     放宽 node-addon-require-builtin 的 V8 指纹白名单
 │   ├── patch-mac-chrome.py      macOS 风格窗口装饰（左置交通灯 + 侧栏毛玻璃）
@@ -187,7 +187,7 @@ python3 patches/patch-fingerprint.py \
 
 | 补丁 | 作用 | 不改会怎样 |
 |---|---|---|
-| `patch-main.py` | 平台准入放行 linux；`DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED`；托盘放行并改用 PNG；无托盘时关窗退出 | 启动即抛 `unsupported platform` |
+| `patch-main.py` | 平台准入放行 linux；`DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED`；托盘放行并改用 PNG；托盘加「重启」项（`app.relaunch()`）；无托盘时关窗退出 | 启动即抛 `unsupported platform`；托盘只有打开/退出，改完插件只能手动退出再开 |
 | `patch-titlebar.py` | 隐藏系统原生标题栏（为 `patch-mac-chrome.py` 提供锚点） | 顶部出现系统原生标题栏 |
 | `patch-mac-chrome.py` | 复用应用自带的 `data-windows-titlebar` 模式获得顶部预留带与拖拽区，绘制左上交通灯，侧栏毛玻璃（串联 KDE/全屏/Wayland 标识补丁） | 顶部有原生标题栏、按钮在右侧 |
 | `patch-fingerprint.py` | 按 ELF 符号定位 `Matches` 函数并放宽 V8 指纹匹配（x64 `0x1808f`、arm64 `0x1e1e4`） | 非白名单指纹的 Electron 启动失败 |

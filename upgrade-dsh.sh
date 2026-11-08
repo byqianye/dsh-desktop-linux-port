@@ -4,9 +4,9 @@
 # 为什么需要它：升级 DSH 不是「装个新包」这么简单。每次上游升版都要重做五件事，
 # 任何一件漏掉都会静默出问题：
 #   1. 应用载荷要重打包（官方只发 macOS dmg，Linux 分支基本是空实现）
-#   2. 五个补丁要重打，其中 patch-main 的锚点会随上游重构漂移
+#   2. 五个补丁要重打，其中 patch-main 的锚点会随上游重构漂移（含托盘重启项）
 #   3. dsh-tui / dsh-stack 这类插件锁死的 peer 会让 preset 整个 broken
-#   4. 安装目录层的越层改动（O3/O4）会被整体替换，必须以补丁形式重放
+#   4. 安装目录层的越层改动（O3/O4/O7）会被整体替换，必须以补丁形式重放
 #   5. 回滚点要留，否则升坏了没退路
 #
 # 用法:
@@ -274,6 +274,8 @@ say "5b/8 补丁生效核验"
 for marker in desktopResourcesRoot desktopIsPackaged linux-window-control; do
   grep -q "$marker" "$MAIN_JS" || fail "main.js 缺少标记 $marker"
 done
+# 托盘"重启"项：上游重构 DesktopTray 时锚点会静默失配，这里兜住
+grep -q 'dsh-tray-restart' "$MAIN_JS" || fail "main.js 缺少托盘重启项标记 dsh-tray-restart"
 grep -q 'dsh-mac-chrome' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "mac-chrome 未注入 preload"
 grep -q 'dsh-kde-material' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "kde-material 未注入"
 grep -q 'dsh-fullscreen-reveal' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "fullscreen-reveal 未注入"
@@ -288,6 +290,8 @@ DSH_DESKTOP_RESOURCES_DIR="$OUT_TREE/resources" ELECTRON_RUN_AS_NODE=1 \
 ok "图片链路回归通过"
 
 # ── 6. 越层改动重放（O3/O4）──────────────────────────────────────────────
+# O7（托盘重启项）不在这里：它是 patch-main 的第 9 项，已随第 5 步打上，
+# 由 5b 的 dsh-tray-restart 标记核验。
 say "6/8 重放安装目录层越层改动"
 DSH_ROOT="$OUT_TREE/resources/app/dsh"
 for patchfile in hide-model-scaffold-tags run-code-unknown-tool; do

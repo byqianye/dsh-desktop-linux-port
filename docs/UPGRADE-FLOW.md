@@ -12,12 +12,12 @@
 |---|---|
 | 展开 `app.asar` 为目录 | `Cannot find module '.../app.asar/dsh/node_modules/...'` |
 | 替换 darwin → linux 原生包 | require 失败，Host 起不来 |
-| `patch-main` | 启动即 `desktop policy: unsupported platform` |
+| `patch-main` | 启动即 `desktop policy: unsupported platform`；托盘少「重启」项（标记 `dsh-tray-restart`，5b 会抓） |
 | `patch-fingerprint` | `unsupported Electron runtime fingerprint` |
 | 补 `dsh-sandbox-windows-acl` | Agent 预设标准/PTC/创造三模式显示「加载失败」 |
 | `install-image-worker` | 贴图片时整个桌面端 SIGSEGV；或图片一多偶发 `Unsupported or malformed image data.`（旧句柄缓存） |
 | `resources/tray.png` | 托盘空白 |
-| 重放 O3/O4 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function` |
+| 重放 O3/O4/O7 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function`；托盘没有「重启」 |
 
 ## 用法
 
@@ -57,6 +57,15 @@ cd ~/项目/deepseek-harness-desktop-linux
 
 补丁是「精确字符串替换」，上游改了那行代码就命中不了。`patch-main.py` 的写法是
 硬匹配 + 计数校验（`sub(old, new, label)`），所以失配会明确报出来，不会静默打歪。
+
+托盘重启项（第 9 项）的锚点就是 `DesktopTray.relabel()` 的菜单模板与构造实参，两处
+各要求「恰好命中 1 次」。上游若重排托盘菜单或给 `DesktopTray` 换签名，需要重新定位这两处；
+补丁会打印 `✗ 未应用：托盘重启项 托盘锚点命中 N 处菜单 / M 处构造参数`，而不是默默少一项。
+已装好的树只需重打这一项：
+
+```bash
+python3 patches/patch-main.py <DSH>/resources/app/lib/main.js --tray-restart-only
+```
 
 0.2.2-rc.1 的实际漂移只有一处：
 

@@ -5,6 +5,54 @@
 
 ---
 
+## [未发布] — 同步上游 `9aef95a9`（3.4.0 核心代码）
+
+上游 11-07 19:39 推了 `9aef95a9`「合并 3.4.0 核心代码，修复已知问题并清理碎片化文件」。
+**这不是应用升版**（官方 dmg 未变，仍是 0.2.2-rc.1，`last-modified` 还停在 11-05），
+动的是工具链结构：把原本散在顶层脚本里的装配步骤拆成 `scripts/` 下可单独调用的零件。
+
+### 吸收 — 上游新增
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/dmg-extract.py` / `scripts/extract-asar.py` | dmg 解包、asar 展开各自独立 |
+| `scripts/assemble-tree.sh` | 铺 Electron 骨架 → 放 `app-new` → 装配 runtime（node/pnpm/python）→ 交叉装 Python 站点包 → 换 Linux 原生模块 |
+| `scripts/apply-patches.sh` | 固定顺序打四个补丁（main → titlebar → mac-chrome → fingerprint），顺序写进了注释与断言 |
+| `scripts/swap-electron.sh` | 只换 Electron 骨架，保留 `resources/app`、`runtime`、托盘图 |
+| `scripts/build-electron-pkg.sh` | 把官方 Electron 预编译包打成 Arch 包 `electron45`（含 4755 的 chrome-sandbox） |
+| `scripts/check-fingerprint.py` / `scripts/verify-launch.py` | 指纹与启动验证独立成脚本 |
+| `docs/COMPAT-TOOLCHAIN.md` | Electron 39–45 逐版本启动矩阵 + Node/pnpm/npm/Python 实测 + Arch 打包踩坑 |
+
+### 保留 — 本地路径仍是唯一入口
+
+- `upgrade-dsh.sh` 一条命令升级（8 步，含回滚点、O3/O4 重放、四预设回归）：新脚本是「零件」，
+  不替代升级入口，两者并存；
+- `image-worker-src/` 句柄租约（`dsh-image-worker/2`、`SOURCE_GONE` 重传）：上游这份仍是插入序缓存；
+- `install-image-worker.sh` 幂等（`.sharp-native-backup` 回读）+ 装完 PNG 自检；
+- 顶层 `build-packages.sh` / `build-linux-ready-archive.sh` 等上游这轮没动，继续用。
+
+### 版本号撞车
+
+上游 11-07 也发了 **3.3.0 / 3.4.0**，与本分支同号条目内容完全不同（本地 3.3.0 是 11-06 的
+0.2.2-rc.1 重建、3.4.0 是同步 `bfb6fc84`）。上游条目保持原编号，本分支既有两条加
+`-本地分支` 后缀，免得对账时看串。
+
+### 验证
+
+- `python3 -m unittest discover -s tests -p 'test_*.py'`：**27 项 OK**（多了上游的
+  fullscreen-reveal / kde-material / linux-identity / welcome 用例）；
+- `bash -n` 全部 `.sh` 通过；`python3 -m py_compile scripts/*.py patches/*.py` 通过；
+- `./upgrade-dsh.sh --check`：应用侧「已是最新 0.2.2-rc.1」，工具链侧与 `origin/main` 一致。
+
+### 已知未做
+
+- 新 `scripts/*` 本轮未实跑（没有升版需求，不重建 1.3G 应用树），只做了语法与导入检查；
+- `scripts/assemble-tree.sh`、`scripts/build-electron-pkg.sh`、`scripts/verify-launch.py`
+  的暂存目录仍写死 `/tmp`。本机 `/tmp` 是 tmpfs，真跑大件前要先改成仓库同盘目录
+  （同 `build-linux-ready-archive.sh` 的既有修法）。
+
+---
+
 ## [未发布] — 桌面项/启动器的版本号跟随 current
 
 `~/.local/share/applications/dsh-desktop.desktop` 的 `Comment` 写着
@@ -67,7 +115,52 @@
 
 ---
 
-## [3.4.0] — 2026-11-07 — 同步上游 `bfb6fc84`；工具链对齐官方 0.2.2-rc.1 做法
+## [3.4.0] — 2026-11-07 — Arch 依赖修复：放行 Electron 39–45
+
+上一版（3.3.0）在真机 Arch 上装不上，报两条错：
+
+```
+警告：electron45：软件包描述中有未知的密钥 'conflicts'
+警告：无法解决 "libuuid"，"electron45" 的一个依赖关系
+```
+
+本版把 Arch 侧的两个硬伤都修掉，并把「只有一个 Electron 也行」做成真的。
+
+### 修复
+
+- **`libuuid` 不是 Arch 包**：它属于 `util-linux`。整张依赖表按 `DT_NEEDED`
+  反推重写，包名逐个在 archlinux.org 核过（gtk3 / glib2 / pango / cairo /
+  at-spi2-core / nss / nspr / alsa-lib / libcups / libdrm / mesa / libxkbcommon /
+  libxcomposite / libxdamage / libxfixes / libxrandr / libxext / libx11 / libxcb /
+  libxss / libxtst / dbus / expat / systemd-libs / util-linux / zlib / glibc / libgcc），
+  `libsecret` / `libnotify` / `xdg-utils` 降为 `optdepend`。
+- **`conflicts` 是错误键名**：libalpm 只认单数 `conflict`。该行本就无意义
+  （冲突对象不存在），直接删除。
+- **`.PKGINFO` 里不再写注释**：pacman 只解析 `key = value`，多余行会被当成未知键
+  （就是上面那条警告的来源）。
+- **`pkg.tar.zst` 去掉写死的 `depend`**：原来 `depend = electron45` 会让只装了
+  `electron` / `electron44` 的机器被 pacman 直接拦下。现在 Electron 39–45 任意版本
+  都不阻塞安装，`electron45` / `electron` / `nodejs-electron` 改为 `optdepend`，
+  `post_install` 检测不到任何 Electron 时只提示、不失败。
+
+### 改进
+
+- **启动器自动选最高版本**：`electron45 → electron44 → … → electron39` 依次探测
+  （PATH 上的 `electronNN`/`electron-NN`、`/usr/lib/electronNN/electron`、
+  `/usr/lib64`、`/usr/local/lib`、`/opt`），全都没有再退到 `electron` /
+  `nodejs-electron`；支持 `DSH_ELECTRON_BIN` 强制指定。
+- 三种内置 Electron 的格式（AppImage / deb / rpm）统一升级到 **Electron 45.2.3**，
+  与 `electron45` 包同源。
+
+### 测试
+
+- **Electron 39 → 45 逐版本实机启动**：全部输出 `dsh web`（明细见
+  `docs/COMPAT-TOOLCHAIN.md` 的版本矩阵）。
+- 双架构 8 个包全部重出，x64 四种格式逐个解包启动实测通过。
+
+---
+
+## [3.4.0-本地分支] — 2026-11-07 — 同步上游 `bfb6fc84`；工具链对齐官方 0.2.2-rc.1 做法
 
 上游在 11-07 13:46 推了 `bfb6fc84`「适配 0.2.2-rc.1（PlatformView 补丁兼容新签名，
 更新脚本与文档版本检测）」。本地在 11-06 已独立完成同一版本适配（`1f28e915`），
@@ -128,7 +221,50 @@
 
 ---
 
-## [3.3.0] — 2026-11-06 — 随上游重建 0.2.2-rc.1；修复多图并发误报
+## [3.3.0] — 2026-11-07 — Electron 45 运行时包 + 工具链升级测试
+
+新增 `electron45` Arch 包，并把 `pkg.tar.zst` 的 Electron 依赖从笼统的 `electron`
+改为 `electron45`（带完整回退链）。同轮做了 pnpm / npm / Node / Python 的升级实测，
+结论见 `docs/COMPAT-TOOLCHAIN.md`。
+
+### 新增
+
+- `scripts/build-electron-pkg.sh`：把 Electron 官方 linux 预编译包打成 Arch 包
+  `electron45`（`/usr/lib/electron45` + `/usr/bin/electron45`，`chrome-sandbox` 4755，
+  `provides = electron45, electron`）。x86_64 93 MB / aarch64 92 MB。
+- `scripts/swap-electron.sh`：只替换应用树的 Electron 骨架（保留 `resources/app`、
+  `resources/runtime`、托盘图标），换运行时不必重跑装配。
+- `docs/COMPAT-TOOLCHAIN.md`：Electron 45.2.3 / Node 26.13.0 / pnpm 12.18.0 /
+  npm 12.2.2 / Python 3.15.2 的逐项实测记录。
+
+### 修复
+
+- **pkg.tar.zst 不认 electron45**：`.PKGINFO` 原写 `depend = electron`，启动器搜索链
+  也没有 `electron45`，装了 45 运行时用不上。现改为 `depend = electron45`，
+  搜索顺序 `electron45 → electron → electron44/43/42/41/40/39 → nodejs-electron`，
+  `/usr/lib/electron45/electron` 提到路径列表首位；发行版 Electron 仍可通过
+  `optdepend` 满足。
+- **CLI 入口在 Linux 上必然失效**：`runtime/cli/bin/dsh` 是 macOS 专用
+  （`$resources/../MacOS/DeepSeek Harness`、`app.asar/dsh/...`）。`pkg.tar.zst`
+  打包时重写为按系统查找 Electron + `app/dsh` 直连，实测 `dsh --version` 输出
+  `0.2.2-rc.1`。
+- **`ZSTD_OPTS` / `ZSTD_LEVEL` 未定义**：脚本单独运行在 `set -u` 下直接
+  `unbound variable`（deb、pkg.tar.zst 两处都用到），历史构建靠外部环境变量掩盖。
+  现在脚本内自带默认值。
+- **只能整包构建**：新增 `FORMATS`（`deb,pkgtar,rpm,appimage` 子集）与 `DSH_OUT`
+  （产物目录），验证单个格式不必再跑 1.3 GB 的 AppImage。
+
+### 测试
+
+- Electron 45.2.3：9 个原生模块全部加载（ABI 150 / Node 24.22.2 / V8
+  15.6.75.27-electron.0），四预设 `broken=(无)`，托盘图 32×32 非空。
+- 指纹补丁不需要改：符号定位的 `Matches(...)` 在 45 下仍唯一命中 `@0x1808f`。
+- `pkg.tar.zst` 按真实安装布局（`/usr/lib` + `/usr/bin`）落盘后，GUI 出
+  `dsh web`、CLI 出版本号；移除 `electron45` 只留 `electron` 时启动器自动回退，同样正常。
+
+---
+
+## [3.3.0-本地分支] — 2026-11-06 — 随上游重建 0.2.2-rc.1；修复多图并发误报
 
 ### 修复 — 图片附件偶发 `Unsupported or malformed image data.`
 
@@ -221,6 +357,8 @@
 | bundled.deb | 258.8 MB | 252.1 MB |
 | rpm | 273.8 MB | 268.4 MB |
 | pkg.tar.zst | 169.6 MB | 163.4 MB |
+
+---
 
 ## [3.1.0] — 2026-10-25 — 修复 Agent 预设与托盘图标
 
@@ -426,6 +564,7 @@ darwin 包永不加载，但**对应 Linux 包必须存在**，否则 require �
 压缩要求、兼容性声明、已知坑、验证清单与汇报格式。
 
 ---
+
 ## [2.0.0] — 2026-10-01 — 适配 `0.2.0-rc.2`
 
 上游从 `0.1.7-rc.1` 升级到 **0.2.0-rc.2**。本次以官方 **macOS arm64** dmg 为唯一载荷来源
@@ -452,7 +591,6 @@ darwin 包永不加载，但**对应 Linux 包必须存在**，否则 require �
   其 macOS 启动器引用了 `../MacOS/DeepSeek Harness` 与 `resources/app.asar/...`，
   已改写为 Linux 版本，可自动定位发行版 electron 或内置二进制，
   再以 `ELECTRON_RUN_AS_NODE` 运行 `dsh-desktop-host/lib/cli.js`。
-
 
 ### 修复 — Linux 图片附件崩溃（Sharp / libvips 段错误）
 

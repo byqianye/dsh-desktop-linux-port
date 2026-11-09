@@ -172,6 +172,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 | `install-image-worker.sh` | 上游的绝对路径支持、动态 sharp 版本 → 吸收；本地的 `.sharp-native-backup` 回读与 PNG 自检 → 保留 |
 | `README*.md` / `docs/*` | 上游的版本号与依赖表更新 → 吸收；本地 image-worker 句柄租约段落 → 保留 |
 | `upgrade-dsh.sh` / `docs/UPGRADE-FLOW.md` | 上游没有，**不能丢** |
+| `docs/CHANGELOG.md` | **必冲突**：上游发布号可能与本地同号条目撞名（3.3.0 / 3.4.0 已经撞过，内容完全不同）。上游保持原编号，本地既有条目加 `-本地分支` 后缀并按日期重排，新同步另起一条 `[未发布] — 同步上游 <sha>` |
 
 同步后必须四项仍在（缺一项就是没合好）：
 
@@ -181,6 +182,8 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 | image-worker 句柄租约 | `grep -q dsh-image-worker/2 resources/image-worker/client.cjs` |
 | 安装脚本可重复执行 | `install-image-worker.sh` 里有 `.sharp-native-backup` 分支与 PNG 自检 |
 | O3/O4 重放 | `upgrade-dsh.sh` 第 6 步存在 |
+
+> 上游新加的 `scripts/*`（`assemble-tree.sh` / `build-electron-pkg.sh` / `verify-launch.py`）暂存仍写死 `/tmp`。本机 `/tmp` 是 tmpfs，要拿它们真跑之前先改成仓库同盘目录，跟 `build-linux-ready-archive.sh` 一个修法。
 
 > 本地比上游强的两处（上游目前没有）：**image-worker 句柄租约**（修多图并发误报）与
 > **`upgrade-dsh.sh` 一条命令升级**。若哪天回上游 PR，这两项是主要增量。

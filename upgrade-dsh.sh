@@ -147,10 +147,12 @@ NATIVE_VER="$(python3 - "$RES" <<'PY'
 import json, os, struct, sys
 res = sys.argv[1]
 asar = os.path.join(res, 'app.asar')
-with open(asar, 'rb') as f:
-    _, pickle, _, hdr = struct.unpack('<IIII', f.read(16))
-    base = 8 + pickle
-    j = json.loads(f.read(hdr).decode('utf8'))
+# 注意：文件句柄必须活到下面 seek 完才关。写成 with 块只包住读头，
+# 后面 ver() 里的 f.seek 会撞 "seek of closed file"（0.2.2-rc.2 实测踩到）。
+f = open(asar, 'rb')
+_, pickle, _, hdr = struct.unpack('<IIII', f.read(16))
+base = 8 + pickle
+j = json.loads(f.read(hdr).decode('utf8'))
 nm = j['files']['dsh']['files']['node_modules']['files']
 def lookup(path):
     node = {'files': nm}
@@ -177,6 +179,7 @@ for pkg in ('@img/sharp-darwin-arm64', '@img/sharp-libvips-darwin-arm64',
             '@deepseek-ai/node-addon-system-darwin-arm64',
             '@deepseek-ai/libreoffice-kit'):
     print(f'{pkg}={ver(pkg)}')
+f.close()
 PY
 )"
 echo "$NATIVE_VER" | sed 's/^/  /'

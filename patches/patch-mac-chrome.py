@@ -25,6 +25,7 @@
 
 用法: patch-mac-chrome.py <resources/app 目录>
 """
+import re
 import sys
 import subprocess
 from pathlib import Path
@@ -435,13 +436,23 @@ def main(app_dir: str) -> int:
     )
 
     # --- 2b) 确保 screen 模块可用（maximize 兜底需要判断工作区）---
-    src = replace_once(
-        src,
-        'import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, session, shell, systemPreferences } from "electron"',
-        'import { BrowserWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, screen, session, shell, systemPreferences } from "electron"',
-        '导入 screen 模块',
-        notes,
-    )
+    #
+    # 不能硬匹配整行 named import：0.2.2-rc.2 上游把 net / systemPreferences 从这行
+    # 删了，整行锚点当场失效（"✗ 未匹配: 导入 screen 模块"），而这里真正的语义需求
+    # 只有一条 —— electron 的 import 列表里得有 screen。所以改成按行定位、按名插入：
+    # 已有就跳过，没有就插进列表并保持字母序（避免与 lint/格式化打架）。
+    if re.search(r'^import\s*\{[^}]*\bscreen\b[^}]*\}\s*from\s*"electron"', src, re.M):
+        notes.append('  · screen 已导入，跳过')
+    else:
+        m = re.search(r'^(import\s*\{)([^}]*)(\}\s*from\s*"electron")', src, re.M)
+        if not m:
+            notes.append('  ✗ 未匹配: 导入 screen 模块（找不到 electron 的 named import）')
+        else:
+            names = sorted({n.strip() for n in m.group(2).split(',') if n.strip()} | {'screen'},
+                           key=lambda n: (n.lower(), n))
+            line = f'{m.group(1)} {", ".join(names)} {m.group(3)}'
+            src = src[:m.start()] + line + src[m.end():]
+            notes.append('  ✓ 导入 screen 模块')
 
     # --- 4) Linux 全屏事件（data-fullscreen 的来源）---
     src = replace_once(

@@ -101,15 +101,39 @@ echo "== 结果核对 =="
 printf '  darwin 残留: %s\n' "$(find "$NM" -maxdepth 2 -name '*darwin*' 2>/dev/null | wc -l)"
 printf '  linux 包:    %s\n' "$(find "$NM" -maxdepth 2 -name '*linux*' 2>/dev/null | wc -l)"
 
-# 架构核验：所有 .node/.so 必须匹配目标架构
+# 架构核验：ELF 的 .node/.so 必须匹配目标架构。
+# 注意：上游从 0.2.2-rc.2 起把 @deepseek-ai/libreoffice-kit 的 frame-forwarding
+# 预编译产物（darwin-arm64 / darwin-x64 / win32-*）整包塞进来，这些是 Mach-O / PE，
+# 不是 ELF。老写法 file|grep 在无匹配时 grep 返回 1，在 `set -e` 下直接把脚本打死，
+# 报出来却是「原生模块替换失败」，很容易误判成替换真的做错了。所以这里：
+#   1) 只对 ELF 做架构断言；非 ELF 单独列出，不参与断言也不致死。
+#   2) grep 无匹配用 `|| true` 兜住，判定统一交给 bad 计数。
 echo "== 架构核验（应为 ${ARCH}）=="
 want=$([ "$ARCH" = x64 ] && echo 'x86-64' || echo 'ARM aarch64')
 bad=0
 while IFS= read -r f; do
-  got=$(file -b "$f" 2>/dev/null | grep -oE 'ARM aarch64|x86-64' | head -1)
-  if [ -n "$got" ] && [ "$got" != "$want" ]; then
-    printf '  ✗ %s → %s\n' "${f#$NM/}" "$got"; bad=$((bad+1))
+  desc=$(file -b "$f" 2>/dev/null || true)
+  case "$desc" in
+    *ELF*) ;;
+    *) continue ;;                      # 非 ELF（Mach-O / PE / 文本）不计入断言
+  esac
+  got=$(printf '%s' "$desc" | grep -oE 'ARM aarch64|x86-64' | head -1 || true)
+  if [ -z "$got" ]; then
+    printf '  ? %s → 无法判定架构\n' "${f#$NM/}"
+    bad=$((bad+1))
+  elif [ "$got" != "$want" ]; then
+    printf '  ✗ %s → %s\n' "${f#$NM/}" "$got"
+    bad=$((bad+1))
   fi
 done < <(find "$NM" -type f \( -name '*.node' -o -name '*.so' -o -name '*.so.*' \) 2>/dev/null)
+# 非 ELF 的预编译产物只登记，不算失败：它们按平台目录隔离，Linux 上不会被 require
+NONELF=$(find "$NM" -type f \( -name '*.node' -o -name '*.so' -o -name '*.so.*' \) 2>/dev/null |
+  while IFS= read -r f; do
+    case "$(file -b "$f" 2>/dev/null || true)" in *ELF*) ;; *) printf '%s\n' "${f#$NM/}" ;; esac
+  done)
+if [ -n "$NONELF" ]; then
+  printf '  · 非 ELF 预编译产物（按平台目录隔离，不参与断言）: %s 个\n' "$(printf '%s\n' "$NONELF" | wc -l)"
+  printf '%s\n' "$NONELF" | sed 's/^/      /'
+fi
 printf '  架构不符: %s\n' "$bad"
 [ "$bad" -eq 0 ] && echo "  ✓ 全部匹配 $want" || exit 1

@@ -5,6 +5,61 @@
 
 ---
 
+## [3.5.1-本地分支] — 2026-11-13 — 随上游重建 `0.2.2-rc.2`
+
+官方 11-12 08:56 换了 dmg：`content-disposition` 写 `deepseek-harness-0.2.2-rc.2-mac-arm64.dmg`，
+276,152,858 字节。本机从 `0.2.2-rc.1` 重打包升级到 `0.2.2-rc.2`。
+
+### 结果
+
+| 项 | 值 |
+|---|---|
+| 安装位置 | `~/Applications/DSH Desktop/0.2.2-rc.2-official`（1.2 G），`current` 已切过去 |
+| 回滚点 | `0.2.2-rc.1-official` 原样保留；命令见下 |
+| runtime.json | `desktopVersion=0.2.2-rc.2` / `platform=linux` / `arch=x64` |
+| 桌面项 | `Comment` 已刷成 0.2.2-rc.2，启动器注释同步 |
+| 原生包 | rc.2 的 darwin 版本与 `dl/linux-x64` 逐个一致，直接复用（sharp 0.35.5 / libvips 1.3.4 / sherpa 1.13.8 / ripgrep 1.18.0 / ARB 0.1.9 / nas 0.1.2 / libreoffice-kit 0.1.5 / node-pty 1.2.0-beta.15 / koffi 3.1.1） |
+
+### 本次踩到并修掉的四处（见上一提交）
+
+1. `--check` 漏报新版本 → 改用 `content-disposition` 的 filename 取远端版号；
+2. 原生模块版本核对 `seek of closed file` → 显式 open/close；
+3. 架构核验被 Mach-O 预编译产物打死（`set -e` + grep 无匹配）→ 只断言 ELF；
+4. `patch-titlebar` 两处锚点漂移 → 缩到语义最短片段 + 欢迎窗口补幂等守卫；
+   `patch-mac-chrome` 的 `screen` 导入改成按名插入。
+
+### 验证（实跑，不是推断）
+
+- 第 5c 步图片链路回归全绿：四格式解码、24 个不同源并发 24/24、坏数据抛错不崩、
+  全程本进程无 libvips、`facade 已包含句柄租约修复 (dsh-image-worker/2)`；
+- 第 7 步冒烟：服务起在独立 userData 上，登录页 303 → 跟随重定向后 200（48726 字节）；
+- 官方四预设 `standard / ptc / minimal / cordis` 与 `deep-ptc-stack` 全部 `broken=(无)`；
+- 升级后 `bash ~/.dsh/verify-overrides.sh` → **全部与登记一致**（O1/O2、O3、O4、O5、O6、O7、file://）；
+- rc.2 里被压缩成 19 行 / 509204 字节的 `dsh-client-ui-chat` bundle，
+  O3 脚手架过滤补丁的 6 个 rc.1 锚点全部失效 → 按 rc.2 真实字节重做，
+  装后 `node --check` 通过、反打 `--dry-run --reverse` 通过、7 条行为断言全过
+  （封闭 envelope 剥除、只有 analysis 时整块不渲染、`<details><summary>` 保留、
+  围栏内标签保留、行内提及保留）。
+
+### 回滚
+
+```bash
+cd "$HOME/Applications/DSH Desktop"
+ln -s 0.2.2-rc.1-official current.new && mv -Tf current.new current
+```
+
+回滚后要把 `~/.dsh/verify-overrides.sh` 的 `O3_PATCHED` 与
+`~/.dsh/profiles/desktop/OVERRIDE-MANIFEST.md` 的 O3 hash 改回 rc.1 的值
+（源 `2fbf09bf…` / 改后 `257f5393…`），否则自检会误报 DRIFT。
+
+### 已知未处理
+
+- 非官方预设 `redteam` 报 `tool-subagent-list-agents ... never started`：
+  `@deepseek-ai/dsh-tool-subagent-control` 0.2.2-rc.1 起删了 `./list-agents` 子路径导出，
+  该预设仍单列那条 import。官方四预设不受影响，按需删掉 preset 里那一行即可。
+
+---
+
 ## [未发布] — 同步上游 `5bcb14f4`（3.5.0 netlink 守卫 + --check 版本探测加固）
 
 上游 11-13 推了 `5bcb14f4`「fix(netlink): 收包失败增加指数退避，避免 syslog 洪泛」，

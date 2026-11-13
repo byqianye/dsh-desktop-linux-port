@@ -5,6 +5,48 @@
 
 ---
 
+## [未发布] — 同步上游 `5bcb14f4`（3.5.0 netlink 守卫 + --check 版本探测加固）
+
+上游 11-13 推了 `5bcb14f4`「fix(netlink): 收包失败增加指数退避，避免 syslog 洪泛」，
+连带 11-07 那两个 `electron45` / Arch 依赖修正一起同步进来。
+
+### 吸收 — 上游新增
+
+| 文件 | 作用 |
+|---|---|
+| `netlink-guard/netlink_guard.c` | 只拦 `AF_NETLINK` fd，收包失败按 1/2/4…60s 指数退避，成功即重置 |
+| `scripts/install-netlink-guard.sh` | 构建并安装守卫 `.so` |
+| `docs/NETLINK-GUARD.md` | 根因（Chromium `AddressTrackerLinux::ReadMessages()` 无退避重试）、`DSH_NETLINK_GUARD=0` 诊断开关 |
+| `tests/test-netlink-guard.sh` / `tests/netlink-guard-test.c` | seccomp 造 `EACCES`，验证 1/2/4/8/8ms 退避与普通 socket 不拦 |
+| `build-packages.sh` / `verify-launch-x64.sh` | Electron 39–45 放行、libuuid/conflicts 修正、守卫接入启动入口 |
+
+### 修正 — 本地 `--check` 版本探测漏报
+
+同步前实测：官方 dmg **已经是 `0.2.2-rc.2`**（`last-modified` 11-12 08:56，
+`content-disposition` 写 `deepseek-harness-0.2.2-rc.2-mac-arm64.dmg`，276152858 字节），
+而 `upgrade-dsh.sh --check` 报「取不到远端大小（离线或被墙？），改用本地 dmg 比对版本」
+→ 「已是最新 0.2.2-rc.1」。原因是判定只比 `content-length`，拿不到就退回解本地旧 dmg
+读版本号，于是永远只能报「旧 dmg 的版本 = 已装版本」。
+
+改为：`content-disposition` 里的 `filename=deepseek-harness-<ver>-mac-arm64.dmg`
+直接给出远端版号，先取它比对；取不到才退回本地 dmg，且提示改为「无法确认远端版号」。
+
+### 版本号撞车
+
+上游 `3.5.0` 与本分支既有的三条 `[未发布]` 条目内容无交集，按「上游保持原编号、
+本地条目留在未发布段」排序：本地未发布在上，上游 `3.5.0` 紧随其后。
+
+### 验证
+
+- `git merge origin/main` 三处冲突（README.md / README.zh.md / docs/CHANGELOG.md）全部人工合并，
+  两侧新增内容均保留，无 `<<<<<<<` 残留；
+- `python3 -m unittest discover -s tests -p 'test_*.py'` 全绿（含上游新增
+  `test-netlink-launchers.py`）；
+- `bash -n` 全部 `.sh`、`python3 -m py_compile` 全部 `.py` 通过。
+
+---
+
+
 ## [未发布] — 同步上游 `9aef95a9`（3.4.0 核心代码）
 
 上游 11-07 19:39 推了 `9aef95a9`「合并 3.4.0 核心代码，修复已知问题并清理碎片化文件」。
@@ -114,6 +156,39 @@
 一起重打、一起核验。
 
 ---
+## [3.5.0] — 2026-11-13 — 修复 netlink 失败重试刷爆 syslog
+
+Ubuntu 上有实例在夜间将 `/var/log/syslog` 写到约 **444 GB**。重复日志为
+`Failed to recv from netlink socket: Permission denied (13)`。
+
+### 根因
+
+问题来自 Electron 内的 Chromium `AddressTrackerLinux::ReadMessages()`：`recv()` 失败后只记录错误并返回，
+readable-fd watcher 与 socket 都保留，事件循环随即再次调用，形成无退避的日志风暴。
+这不是 Harness 业务 JS 的日志，也不是 Agent 插件导致。rsyslog 的 `maxsize` 能限制损失上限，
+但不能消除进程内的高频重试。
+
+### 修复
+
+- 新增 `netlink-guard/netlink_guard.c`：只跟踪 `AF_NETLINK` fd，在 `EACCES` / `EPERM` /
+  `ENOBUFS` 上施加 **1、2、4…60 秒**指数退避；成功收包后重置，关闭 fd 后清除状态。
+- 原始 `errno` 原样返回，不伪装成功、不全局关闭 Chromium 错误日志；普通 socket 与 `EAGAIN`
+  不施加退避。
+- AppImage、deb、rpm、pkg.tar.zst 的标准启动入口统一加载守卫；系统 Electron 的 CLI 同样覆盖。
+- `scripts/assemble-tree.sh` 与 `build-packages.sh` 自动构建并安装守卫，避免旧 `.so` 残留。
+- 新增 `DSH_NETLINK_GUARD=0` 诊断开关；详见 `docs/NETLINK-GUARD.md`。
+
+### 验证
+
+`tests/test-netlink-guard.sh` 使用 seccomp 人为返回 `EACCES`，不写真实 syslog：
+
+- 无守卫：`0,0,0,0,0 ms`；
+- 有守卫（测试上限 8ms）：`1,2,4,8,8 ms`，验证指数增长及封顶；
+- 普通 AF_UNIX socket：始终 `0 ms`；
+- `DSH_NETLINK_GUARD=0`：恢复 `0 ms` 透传。
+
+x64 编译与集成测试通过；arm64 交叉编译需在具备 `aarch64-linux-gnu-gcc`（或 `CC_ARM64`）
+的构建机上验证。
 
 ## [3.4.0] — 2026-11-07 — Arch 依赖修复：放行 Electron 39–45
 

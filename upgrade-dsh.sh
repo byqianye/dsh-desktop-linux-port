@@ -56,21 +56,64 @@ if [ -n "$DMG_SRC" ]; then
   [ -f "$DMG" ] || fail "dmg 不存在: $DMG"
 else
   DMG="$OTHERS/dsh-latest-macos-arm64.dmg"
-  # 先比 head 的 content-length，一致就复用本地，省 260MB 下载
-  remote_len="$(curl -sIL --max-time 30 "$DMG_URL" | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)"
+  # 版号判定优先看 content-disposition 的文件名：dsh-latest 是滚动链接，
+  # 它的 content-length 会变，但只有拿到它才能判断"要不要下载"；而 --check 不需要
+  # 下载，只需要版号 —— 文件名里就写着 deepseek-harness-<ver>-mac-arm64.dmg。
+  # 旧逻辑只比 content-length，host 不给（走代理/被拦）时退回解本地旧 dmg 读版号，
+  # 于是永远报「旧 dmg 的版号 == 已装版号」= 永远"已是最新"（0.2.2-rc.1→rc.2 就漏报过）。
+  HDRS="$(curl -sIL --max-time 30 "$DMG_URL")"
+  remote_len="$(printf '%s' "$HDRS" | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)"
+  remote_ver="$(printf '%s' "$HDRS" | tr -d '\r' |
+    sed -nE 's/.*filename="?deepseek-harness-([0-9A-Za-z._-]+)-mac-arm64\.dmg"?.*/\1/p' | tail -1)"
   local_len=0
   [ -f "$DMG" ] && local_len="$(stat -c%s "$DMG")"
+
   if [ -n "$remote_len" ] && [ "$remote_len" = "$local_len" ]; then
     info "本地 dmg 已是官方当前版本（${local_len} 字节），跳过下载"
+    [ -z "$remote_ver" ] || info "远端版号: $remote_ver"
   elif [ "$MODE" = check ] && [ -f "$DMG" ]; then
-    # --check 不该为了比版本号去拉 260MB：拿不到远端长度就用本地 dmg 读版本
-    info "取不到远端大小（离线或被墙？），改用本地 dmg 比对版本"
+    # --check 不下载，只比版号。远端版号拿得到就以它为准。
+    if [ -n "$remote_ver" ]; then
+      info "远端版号: $remote_ver（本地 dmg ${local_len} 字节 / 远端 ${remote_len:-未知}）"
+      REMOTE_ONLY_VER="$remote_ver"
+    else
+      info "无法确认远端版号（离线或被墙？），改用本地 dmg 比对版本"
+    fi
   else
-    info "官方 dmg 已变化（本地 ${local_len} → 远端 ${remote_len:-未知}），下载中…"
+    info "官方 dmg 已变化（本地 ${local_len} → 远端 ${remote_len:-未知}${remote_ver:+，版号 $remote_ver}），下载中…"
     curl -fL --progress-bar -o "$DMG.part" "$DMG_URL" || fail "下载失败"
     mv -f "$DMG.part" "$DMG"
     ok "已下载 $(stat -c%s "$DMG") 字节"
   fi
+fi
+
+CUR_VER=""
+[ -f "$APPS/current/resources/app/dsh/package.json" ] &&
+  CUR_VER="$(python3 -c "import json;print(json.load(open('$APPS/current/resources/app/dsh/package.json'))['version'])" 2>/dev/null)"
+info "当前已装: ${CUR_VER:-（无）}"
+
+# 上游应用没动，不代表工具链没动：补丁锚点、原生包版本、安装脚本都可能已修正。
+toolchain_check() {
+  git -C "$B" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  timeout 25 git -C "$B" fetch -q origin 2>/dev/null || info "（无法访问 origin，跳过工具链检查）"
+  local behind
+  behind="$(git -C "$B" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+  if [ "${behind:-0}" -gt 0 ]; then
+    info "!! 工具链落后上游 $behind 个提交：先 git merge origin/main 再升级（新版补丁/脚本可能已修掉你正踩的坑）"
+  else
+    ok "工具链与 origin/main 一致"
+  fi
+}
+
+# --check 且已拿到远端版号：不必解包本地 dmg（省一次 260MB 解包，也不依赖 7z）
+if [ "$MODE" = check ] && [ -n "${REMOTE_ONLY_VER:-}" ]; then
+  toolchain_check
+  if [ "$REMOTE_ONLY_VER" = "$CUR_VER" ]; then
+    ok "已是最新: $CUR_VER"
+    exit 2
+  fi
+  info "可升级: ${CUR_VER:-（无）} → $REMOTE_ONLY_VER"
+  exit 0
 fi
 
 # 解包目录名自带版本，用它判定版本
@@ -84,26 +127,12 @@ RES="$APP_DIR/DeepSeek Harness.app/Contents/Resources"
 [ -d "$RES" ] || fail "找不到 app 的 Resources 目录"
 ok "上游版本: $NEW_VER"
 
-CUR_VER=""
-[ -f "$APPS/current/resources/app/dsh/package.json" ] &&
-  CUR_VER="$(python3 -c "import json;print(json.load(open('$APPS/current/resources/app/dsh/package.json'))['version'])" 2>/dev/null)"
-info "当前已装: ${CUR_VER:-（无）}"
-
 if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ]; then
   info "已是最新版本，无需升级（要强制重建请先删 current 或换 --dmg）"
   exit 2
 fi
 if [ "$MODE" = check ]; then
-  # 上游应用没动，不代表工具链没动：补丁锚点、原生包版本、安装脚本都可能已修正。
-  if git -C "$B" rev-parse --git-dir >/dev/null 2>&1; then
-    timeout 25 git -C "$B" fetch -q origin 2>/dev/null || info "（无法访问 origin，跳过工具链检查）"
-    behind="$(git -C "$B" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
-    if [ "${behind:-0}" -gt 0 ]; then
-      info "!! 工具链落后上游 $behind 个提交：先 git merge origin/main 再升级（新版补丁/脚本可能已修掉你正踩的坑）"
-    else
-      ok "工具链与 origin/main 一致"
-    fi
-  fi
+  toolchain_check
   if [ "$NEW_VER" = "$CUR_VER" ]; then
     ok "已是最新: $CUR_VER"
     exit 2

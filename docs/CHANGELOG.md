@@ -5,6 +5,60 @@
 
 ---
 
+## [3.7.1-本地分支] — 2026-11-18 — 随上游重建 `0.2.2-rc.3`
+
+官方 dmg 换版：`deepseek-harness-0.2.2-rc.3-mac-arm64.dmg`，276,328,312 字节。
+本机从 `0.2.2-rc.2` 重打包升级到 `0.2.2-rc.3`。
+
+### 结果
+
+| 项 | 值 |
+|---|---|
+| 安装位置 | `~/Applications/DSH Desktop/0.2.2-rc.3-official`（1.2 G），`current` 已切过去 |
+| 回滚点 | `0.2.2-rc.2-official` 原样保留；`app-rollback.sh switch 0.2.2-rc.2-official` |
+| runtime.json | `desktopVersion=0.2.2-rc.3` / `platform=linux` / `arch=x64` |
+| 桌面项 | `Comment` 已刷成 0.2.2-rc.3 |
+| 原生包 | rc.3 的 darwin 版本与 `dl/linux-x64` 逐个一致，直接复用 |
+
+### 合并上游 4 个提交（13 本地提交之上）
+
+上游带来 3.7.1 的 rc.3 适配（patch-titlebar 整块匹配、patch-mac-chrome 动态插入
+`screen`、swap-native 的 pipefail 修正）与 3.6.0 的 image-worker 修复。
+14 处冲突按「本地增强优先、上游修正吸收」合并：README/CHANGELOG/ARTIFACTS 保留本地
+版本并追加上游条目；patch-titlebar 用上游的整块匹配 + 本地幂等守卫；install-image-worker
+保留本地 `.sharp-native-backup` 回读，并入上游的 `NATIVE_SHARP` 复用。
+
+### 本次踩到并修掉的三处
+
+1. **`python3` 是包装脚本时 `sys.executable` 为空**：patch-mac-chrome / upgrade-mac-chrome
+   用 `subprocess.call([sys.executable, ...])` 拉起下一个补丁，报
+   `PermissionError: [Errno 13] Permission denied: ''`。改为 `python_executable()`：
+   优先 `sys.executable`，否则 `shutil.which("python3")`，再退到字面量。
+2. **合并把 `verify-image-worker.cjs` 的 `concurrent` 声明重复了**：上游新增「24 个不同源」
+   回归时又写了一个 `const concurrent`，与本地既有的并发 metadata 用例撞名，5c 步骤
+   直接 `SyntaxError`。重命名后者为 `concurrentSources`。
+3. **冒烟测试需要图形会话环境**：无 `WAYLAND_DISPLAY` 时 Electron 报
+   `Missing X server or $DISPLAY` 并退出。升级命令需在 niri 会话环境里跑
+   （`XDG_RUNTIME_DIR=/run/user/1000`、`WAYLAND_DISPLAY=wayland-1`）。
+
+### 验证（实跑，不是推断）
+
+- 第 5c 步图片链路回归全绿：四格式解码、24 个不同源并发 24/24、坏数据抛错不崩、
+  全程本进程无 libvips、`facade 已包含句柄租约修复 (dsh-image-worker/2)`；
+- 第 7 步冒烟：服务起在独立 userData 上，登录页 303 → 跟随重定向后 200（46755 字节）；
+- 官方四预设 `standard / ptc / minimal / cordis` 与 `deep-ptc-stack` 全部 `broken=(无)`；
+- 升级后 `bash ~/.dsh/verify-overrides.sh` → O6 一度 DRIFT（OpenViking 写入锁等待补丁
+  随应用树替换丢失），`replay-overrides.sh` 重放后全部与登记一致。
+
+### 回滚
+
+```bash
+cd "$HOME/Applications/DSH Desktop"
+ln -s 0.2.2-rc.2-official current.new && mv -Tf current.new current
+```
+
+---
+
 ## [3.7.1] — 2026-11-14 — 跟进上游 `0.2.2-rc.3`
 
 上游桌面端升级到 `0.2.2-rc.3`，本版重跑整条构建链并对齐 `main` 基线。

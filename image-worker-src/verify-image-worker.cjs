@@ -149,7 +149,7 @@ function sourceImage(script) {
       process.stdout.write(JSON.stringify(out));
     })();
   `], { maxBuffer: 1 << 28 }).stdout.toString());
-  const concurrent = await Promise.all(batch.map(async (b64) => {
+  const concurrentSources = await Promise.all(batch.map(async (b64) => {
     try {
       const meta = await sharp(Buffer.from(b64, 'base64'), { failOn: 'error', limitInputPixels: false }).metadata();
       return meta.format === 'jpeg' && meta.width > 0;
@@ -157,7 +157,7 @@ function sourceImage(script) {
       return false;
     }
   }));
-  check('并发 24 个不同源不丢句柄', concurrent.every(Boolean), `${concurrent.filter(Boolean).length}/${concurrent.length}`);
+  check('并发 24 个不同源不丢句柄', concurrentSources.every(Boolean), `${concurrentSources.filter(Boolean).length}/${concurrentSources.length}`);
 
   // 7) the isolation invariant that matters
   check('全程本进程始终无 libvips', mapsHasVips() === false);

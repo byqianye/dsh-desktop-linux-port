@@ -382,6 +382,16 @@ def replace_once(src: str, old: str, new: str, label: str, notes: list) -> str:
     return src.replace(old, new, 1)
 
 
+def replace_re(src: str, pattern: str, repl, label: str, notes: list) -> str:
+    """正则替换（必须唯一匹配）。上游调整 import 列表时字面量会失效。"""
+    found = re.findall(pattern, src)
+    if len(found) != 1:
+        notes.append(f'  ✗ 未匹配: {label}（{len(found)} 处）')
+        return src
+    notes.append(f'  ✓ {label}')
+    return re.sub(pattern, repl, src, count=1)
+
+
 def main(app_dir: str) -> int:
     notes: list[str] = []
     main_js = f'{app_dir}/lib/main.js'
@@ -436,23 +446,25 @@ def main(app_dir: str) -> int:
     )
 
     # --- 2b) 确保 screen 模块可用（maximize 兜底需要判断工作区）---
-    #
-    # 不能硬匹配整行 named import：0.2.2-rc.2 上游把 net / systemPreferences 从这行
-    # 删了，整行锚点当场失效（"✗ 未匹配: 导入 screen 模块"），而这里真正的语义需求
-    # 只有一条 —— electron 的 import 列表里得有 screen。所以改成按行定位、按名插入：
-    # 已有就跳过，没有就插进列表并保持字母序（避免与 lint/格式化打架）。
-    if re.search(r'^import\s*\{[^}]*\bscreen\b[^}]*\}\s*from\s*"electron"', src, re.M):
-        notes.append('  · screen 已导入，跳过')
-    else:
-        m = re.search(r'^(import\s*\{)([^}]*)(\}\s*from\s*"electron")', src, re.M)
-        if not m:
-            notes.append('  ✗ 未匹配: 导入 screen 模块（找不到 electron 的 named import）')
+    # 上游 import 列表逐版都在变（rc.3 去掉了 net），改为解析名字集合再插入。
+    def _ensure_screen(m):
+        names = [n.strip() for n in m.group(1).split(',') if n.strip()]
+        if 'screen' in names:
+            return m.group(0)
+        if 'session' in names:
+            names.insert(names.index('session'), 'screen')
         else:
-            names = sorted({n.strip() for n in m.group(2).split(',') if n.strip()} | {'screen'},
-                           key=lambda n: (n.lower(), n))
-            line = f'{m.group(1)} {", ".join(names)} {m.group(3)}'
-            src = src[:m.start()] + line + src[m.end():]
-            notes.append('  ✓ 导入 screen 模块')
+            names.append('screen')
+        # 保留原语句的分号：正则把 `;` 一起吃掉了，补回去才不会漏掉语句结束符。
+        return 'import { ' + ', '.join(names) + ' } from "electron";'
+
+    src = replace_re(
+        src,
+        r'import \{([^}]*)\} from "electron";',
+        _ensure_screen,
+        '导入 screen 模块',
+        notes,
+    )
 
     # --- 4) Linux 全屏事件（data-fullscreen 的来源）---
     src = replace_once(

@@ -5,6 +5,47 @@
 
 ---
 
+## [3.7.1] — 2026-11-14 — 跟进上游 `0.2.2-rc.3`
+
+上游桌面端升级到 `0.2.2-rc.3`，本版重跑整条构建链并对齐 `main` 基线。
+
+### 修复
+
+- `scripts/assemble-tree.sh`：自动探测 `others/dmg` 下最新的上游目录，不再写死版本号；
+  上游已移除 `runtime/office-skills`，改为存在才复制；装配时补 `resources/tray.png`。
+- `patches/patch-titlebar.py`：rc.3 把窗口选项移入 `createWindow()` 并在 win32 分支新增字段，
+  改用整块匹配再追加 Linux 分支，不再依赖块内字段顺序。
+- `patches/patch-mac-chrome.py`：按 rc.3 的 `import` 列表动态插入 `screen`，并保留语句分号。
+- `swap-native-linux.sh`：`file | grep` 无匹配时不再因 `pipefail` 静默中止；
+  清理上游自带的 win32/darwin prebuilds。
+- 恢复 `scripts/` 下 5 个脚本的可执行位，避免 `Permission denied`。
+
+### 产物
+
+x86_64 与 aarch64 各 4 种格式，共 8 个应用包，另附 2 个 `electron45` 运行时包。
+详见 `docs/ARTIFACTS.md`。
+
+---
+
+## [3.6.0] — 2026-11-13 — 修复 Sharp 隔离未进入安装包
+
+### 修复
+
+- 成品包中 `resources/image-worker/` 缺失、`sharp` 仍是原生包，图片处理失去进程隔离保护。
+- `build-packages.sh` 现在每次打包都强制安装 Sharp 隔离并清理原生备份。
+- `install-image-worker.sh` 改为幂等，可从备份或 worker 私有闭包恢复原生 sharp。
+- 验证脚本改为检查 facade 标记，不再因原生包与 facade 入口路径相同而误判通过。
+- 新增 `tests/test-image-worker.sh`，覆盖大图、动画 GIF、并发与异常图片。
+
+### 验证
+
+JPEG / PNG / WebP / GIF、6000×4000 大图、两帧 GIF、4 路并发、坏数据与截断 JPEG 全部通过，
+Electron 主进程始终未加载 libvips。
+
+---
+
+---
+
 ## [3.5.1-本地分支] — 2026-11-13 — 随上游重建 `0.2.2-rc.2`
 
 官方 11-12 08:56 换了 dmg：`content-disposition` 写 `deepseek-harness-0.2.2-rc.2-mac-arm64.dmg`，

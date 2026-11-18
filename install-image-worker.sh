@@ -2,13 +2,17 @@
 # Install the out-of-process Sharp facade into one extracted desktop tree.
 #
 #   install-image-worker.sh <tree> <arch>
-#     tree = out-x64 | out-arm64
+#     tree = out-x64 | out-arm64 | absolute tree path
 #     arch = x64 | arm64
 #
 # Layout produced (all outside app.asar, which standalone Node cannot read):
 #   <tree>/resources/image-worker/{client.cjs,worker.cjs}
 #   <tree>/resources/image-worker/worker-modules/node_modules/{sharp,@img/*,...}
 #   <tree>/resources/app/dsh/node_modules/sharp/  <- facade package replacing native sharp
+#
+# The script is idempotent. build-packages.sh calls it for every build, and the
+# native Sharp source is recovered from the previous backup or worker closure
+# after .sharp-native-backup has been removed.
 set -euo pipefail
 
 TREE="${1:?用法: install-image-worker.sh <tree> <arch>}"
@@ -20,13 +24,37 @@ case "$TREE" in
 esac
 NM="$SRC/app/dsh/node_modules"
 WORKER="$SRC/image-worker"
+W="$WORKER/worker-modules/node_modules"
 
 [ -d "$NM" ] || { echo "找不到 node_modules: $NM" >&2; exit 1; }
+case "$ARCH" in
+  x64|arm64) ;;
+  *) echo "未知架构: $ARCH" >&2; exit 1 ;;
+esac
+
+is_facade() {
+  [ -f "$1/package.json" ] && grep -q 'Out-of-process Sharp facade' "$1/package.json"
+}
 
 echo "== 安装 image-worker ($ARCH) -> $TREE"
 
+# Find the real native package before replacing anything. On a second run the
+# top-level package is already the facade, so use the previous backup or the
+# native copy retained inside the worker closure.
+NATIVE_SHARP=""
+if [ -d "$NM/sharp" ] && ! is_facade "$NM/sharp"; then
+  NATIVE_SHARP="$NM/sharp"
+elif [ -d "$NM/.sharp-native-backup/sharp" ] && ! is_facade "$NM/.sharp-native-backup/sharp"; then
+  NATIVE_SHARP="$NM/.sharp-native-backup/sharp"
+elif [ -d "$W/sharp" ] && ! is_facade "$W/sharp"; then
+  NATIVE_SHARP="$W/sharp"
+else
+  echo "找不到原生 sharp；不能从 facade 重建 worker。请先重跑 swap-native-linux.sh" >&2
+  exit 1
+fi
+
 # ---------------------------------------------------------------- worker ----
-mkdir -p "$WORKER/worker-modules/node_modules"
+mkdir -p "$W"
 cp "$ROOT/image-worker-src/client.cjs" "$WORKER/client.cjs"
 cp "$ROOT/image-worker-src/worker.cjs" "$WORKER/worker.cjs"
 
@@ -37,51 +65,36 @@ cp "$ROOT/image-worker-src/worker.cjs" "$WORKER/worker.cjs"
 # Re-running this script must not copy the facade into its own worker closure: after a
 # first install `$NM/sharp` is the facade, and its only file is `dist/index.cjs`. The
 # original native package always lives in `.sharp-native-backup/sharp` once installed.
-W="$WORKER/worker-modules/node_modules"
-rm -rf "$W/sharp" "$W/@img" "$W/detect-libc" "$W/semver"
+rm -rf "$W/@img" "$W/detect-libc" "$W/semver"
+if [ "$NATIVE_SHARP" != "$W/sharp" ]; then
+  rm -rf "$W/sharp"
+  cp -a "$NATIVE_SHARP" "$W/sharp"
+fi
 mkdir -p "$W/@img"
-NATIVE_SHARP="$NM/sharp"
-if [ -d "$NM/.sharp-native-backup/sharp" ]; then
-  NATIVE_SHARP="$NM/.sharp-native-backup/sharp"
-fi
-if [ ! -f "$NATIVE_SHARP/dist/sharp.cjs" ]; then
-  echo "找不到原生 sharp：$NATIVE_SHARP 不是完整包（只有 facade？）" >&2
-  echo "请从上游 dmg / npm 重新解出 sharp 后再跑本脚本。" >&2
-  exit 1
-fi
-cp -a "$NATIVE_SHARP" "$W/sharp"
 if [ ! -f "$W/sharp/dist/sharp.cjs" ]; then
-  echo "worker 闭包里的 sharp 仍是 facade，拒绝继续" >&2
+  echo "worker 闭包里的 sharp 仍是 facade 或缺少 dist/sharp.cjs，拒绝继续" >&2
   exit 1
 fi
 cp -a "$NM/@img/colour" "$W/@img/colour"
-case "$ARCH" in
-  x64)
-    cp -a "$NM/@img/sharp-linux-x64" "$W/@img/sharp-linux-x64"
-    cp -a "$NM/@img/sharp-libvips-linux-x64" "$W/@img/sharp-libvips-linux-x64"
-    ;;
-  arm64)
-    cp -a "$NM/@img/sharp-linux-arm64" "$W/@img/sharp-linux-arm64"
-    cp -a "$NM/@img/sharp-libvips-linux-arm64" "$W/@img/sharp-libvips-linux-arm64"
-    ;;
-  *) echo "未知架构: $ARCH" >&2; exit 1 ;;
-esac
+cp -a "$NM/@img/sharp-linux-$ARCH" "$W/@img/sharp-linux-$ARCH"
+cp -a "$NM/@img/sharp-libvips-linux-$ARCH" "$W/@img/sharp-libvips-linux-$ARCH"
 for dep in detect-libc semver; do
   [ -d "$NM/$dep" ] && cp -a "$NM/$dep" "$W/$dep"
 done
 echo "  闭包: $(find "$WORKER/worker-modules" -type f | wc -l) 个文件, $(du -sh "$WORKER/worker-modules" | cut -f1)"
 
 # ------------------------------------------------------- facade replacement --
-# Move the native sharp aside (kept for diagnostics but no longer resolvable) and
-# install a facade that mirrors the real package's `main` so the Host's
-# createRequire(...)("sharp") resolves here.
-if [ -d "$NM/sharp" ] && [ ! -d "$NM/.sharp-native-backup/sharp" ]; then
+# Move the native sharp aside only on the first run. Subsequent runs leave the
+# existing facade in place until its atomic replacement below.
+if ! is_facade "$NM/sharp"; then
+  rm -rf "$NM/.sharp-native-backup"
   mkdir -p "$NM/.sharp-native-backup"
   mv "$NM/sharp" "$NM/.sharp-native-backup/sharp"
 fi
 SHARP_VER="$(python3 -c "import json; print(json.load(open('$W/sharp/package.json'))['version'])" 2>/dev/null)" \
   || { echo "读不到 $W/sharp/package.json 的版本（原生包不完整？）" >&2; exit 1; }
 FACADE="$NM/sharp"
+rm -rf "$FACADE"
 mkdir -p "$FACADE/dist"
 cat > "$FACADE/package.json" <<JSON
 {
@@ -133,6 +146,22 @@ throw new Error(
 );
 JS
 
+# --------------------------------------------------------------- self-check --
+for required in \
+  "$WORKER/client.cjs" "$WORKER/worker.cjs" \
+  "$W/sharp/package.json" "$W/@img/sharp-linux-$ARCH/lib" \
+  "$W/@img/sharp-libvips-linux-$ARCH/lib" \
+  "$FACADE/package.json" "$FACADE/dist/index.cjs"; do
+  [ -e "$required" ] || { echo "image-worker 自检失败，缺少: $required" >&2; exit 1; }
+done
+if is_facade "$W/sharp"; then
+  echo "image-worker 自检失败：worker 闭包里误放了 facade，必须保留原生 sharp" >&2
+  exit 1
+fi
+node --check "$WORKER/client.cjs"
+node --check "$WORKER/worker.cjs"
+node --check "$FACADE/dist/index.cjs"
+
 echo "  facade: $FACADE"
 
 # Smoke-test the private closure on the bundled Node before declaring success.
@@ -150,4 +179,4 @@ if [ -x "$NODE_BIN" ]; then
       .catch((error) => { console.error("  worker 闭包自检失败: " + error.message); process.exit(1); });
   ' "$W/sharp" || { echo "worker 闭包不可用" >&2; exit 1; }
 fi
-echo "  完成"
+echo "  ✓ image-worker 布局与语法自检通过"

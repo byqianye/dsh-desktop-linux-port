@@ -202,7 +202,7 @@ scripts/apply-patches.sh out-arm64 arm64
 
 固定顺序：
 
-1. `patch-main.py`：平台准入、资源根、打包态、托盘、关窗等；
+1. `patch-main.py`：平台准入、资源根、打包态、托盘（含重启项）、关窗等；
 2. `patch-titlebar.py`：生成后续装饰补丁需要的分支；
 3. `patch-mac-chrome.py`：窗口装饰，并串联 KDE、全屏、Wayland 标识补丁；
 4. `patch-fingerprint.py`：按 ELF 符号定位 `MatchesERKNS2_19ElectronProfileSpecE`。

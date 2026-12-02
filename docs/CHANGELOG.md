@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased] — 2026-12-02 — DSH Desktop 0.2.2-rc.5 Linux 修复
+
+### 修复
+
+- 托盘重启流程支持取消；无托盘关闭复用统一清理生命周期。
+- 诊断使用固定事件码，限制单事件与滚动日志体积，并清理敏感字段。
+- 更新和打包前执行补丁锚点与 Linux 资源清单校验；生成过程可重复运行。
+- 修复和回归已同步到 `portable-tauri-app-install` 的 `port-macos-to-linux` 模块。
+
+### 验证
+
+- 工作树回归 51 项通过；skill 资产回归 25 项通过。
+- rc.5 资源重放包含 32,351 个清单条目，可重复生成。
+- 真实 GUI 操作和完整发行包构建未验证。
+
+---
+
 DeepSeek Harness 桌面端（Electron）的 Linux 移植/重打包记录。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 

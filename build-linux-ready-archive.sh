@@ -27,19 +27,26 @@ esac
 if [ -n "${DSH_DMG_DIR:-}" ]; then
   SRC="$DSH_DMG_DIR"
 else
-  SRC="$(find "$ROOT/others" -maxdepth 2 -type d -name 'DeepSeek Harness *-arm64' 2>/dev/null | sort -V | tail -1)"
+  # work/dmg 是 upgrade-dsh.sh 的解包位置；others/dmg 是手工解包的旧位置。
+  # 两处都找，取版本号最大的一个 —— 只看 others 会拿到上一次遗留的旧版本。
+  SRC="$(find "$ROOT/others" "$ROOT/work" -maxdepth 2 -type d -name 'DeepSeek Harness *-arm64' 2>/dev/null | sort -V | tail -1)"
 fi
 DL="$ROOT/$DLDIR"
 [ -n "$SRC" ] && [ -d "$SRC" ] || { echo "找不到 dmg 解包源目录（可通过 DSH_DMG_DIR 指定）" >&2; exit 1; }
 [ -d "$DL" ]  || { echo "找不到平台包目录: $DL" >&2; exit 1; }
 DMG_NAME="$(basename "$SRC")"
 
-# 在 tmpfs 暂存：工作区若在 NTFS 则不支持符号链接，而 app 树含 symlink
-# （如 python3 -> python3.12），直接就地改写会破坏它们。
-WORK="$(mktemp -d /tmp/linux-ready-XXXXXX)"
+# 暂存目录：优先与仓库同盘（app 树 1.3G，放 /tmp 会吃内存盘）。
+# 只有仓库所在文件系统不支持符号链接（NTFS 挂载）时才退回 /tmp ——
+# app 树含 symlink（如 python3 -> python3.12），无法就地展开。
+PROBE="$(mktemp -d "$ROOT/.tmp-probe-XXXXXX")"
+if ln -s probe "$PROBE/l" 2>/dev/null; then STAGE="$ROOT"; else STAGE="/tmp"; fi
+rm -rf "$PROBE"
+WORK="$(mktemp -d "$STAGE/.tmp-linux-ready-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "== 复制源树到 tmpfs ($WORK) =="
+echo "== 解包源: $DMG_NAME =="
+echo "== 复制源树到暂存区 ($WORK) =="
 cp -a "$SRC" "$WORK/"
 APP="$WORK/$DMG_NAME/DeepSeek Harness.app/Contents"
 NM="$APP/Resources/app.asar.unpacked/dsh/node_modules"

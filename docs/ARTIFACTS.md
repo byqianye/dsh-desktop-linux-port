@@ -96,3 +96,11 @@ AppImage 需要 FUSE；无 FUSE 时加 `--appimage-extract-and-run`。
 
 - 应用使用 Electron 44.7.0；`electron45` 包是给 Arch 的系统 Electron 变体用的。
 - 官方无 Linux 更新源，产物已移除 `app-update.yml`，升级需重新安装新版本。
+
+## 本地增强（保持）
+
+- Sharp 进程隔离带句柄租约（`dsh-image-worker/2`）：terminal 调用期间 pin 住源句柄，
+  淘汰前发 `release`，多图并发不再误报 `Unsupported or malformed image data.`；
+  四种格式、24 个不同源并发、坏数据回归通过，Electron 主进程始终无 libvips。
+- `upgrade-dsh.sh` 一条命令升级（取 dmg → 重打包 → 打补丁 → 冒烟 → 切 current）是本地入口；
+  上游 `scripts/` 下的零件与它并存，不替代。

@@ -28,7 +28,19 @@
 import re
 import sys
 import subprocess
+import shutil
 from pathlib import Path
+
+def python_executable() -> str:
+    """Choose a usable interpreter for child patch scripts.
+
+    Some redistributions expose `python3` as a wrapper; then `sys.executable` is
+    empty and `subprocess.call([sys.executable, ...])` dies with EACCES ''. Fall
+    back to PATH, and to the literal name as a last resort.
+    """
+    return sys.executable or shutil.which("python3") or "python3"
+
+
 
 TITLEBAR_HEIGHT = 48
 
@@ -547,13 +559,13 @@ def main(app_dir: str) -> int:
     print(inject_preload(f'{app_dir}/lib/preload-app.cjs', MAIN_MARK_CALL, MAIN_EXTRA_CSS))
     print(inject_preload(f'{app_dir}/lib/preload-welcome.cjs', WELCOME_MARK_CALL, WELCOME_EXTRA_CSS))
     upgrade_welcome_surface(app_dir)
-    status = subprocess.call([sys.executable, str(Path(__file__).with_name("patch-kde-material.py")), app_dir])
+    status = subprocess.call([python_executable(), str(Path(__file__).with_name("patch-kde-material.py")), app_dir])
     if status:
         return status
-    status = subprocess.call([sys.executable, str(Path(__file__).with_name("patch-fullscreen-reveal.py")), app_dir])
+    status = subprocess.call([python_executable(), str(Path(__file__).with_name("patch-fullscreen-reveal.py")), app_dir])
     if status:
         return status
-    return subprocess.call([sys.executable, str(Path(__file__).with_name("patch-linux-identity.py")), app_dir])
+    return subprocess.call([python_executable(), str(Path(__file__).with_name("patch-linux-identity.py")), app_dir])
 
 
 if __name__ == '__main__':

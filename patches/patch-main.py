@@ -13,11 +13,140 @@ and 0.2.2-rc.1):
   6. tray: create on Linux too, and use a PNG icon there
   7. window close: quit (not hide) when no tray can bring the app back
   8. command manager: keep the CLI installer on the overridden resources root
+  9. tray restart entry: `app.relaunch()` beside the quit entry, so a config or
+     plugin change no longer needs quit-then-open by hand
 """
+import os
 import sys
 
+# 9) tray restart entry -------------------------------------------------------
+# 为什么放在补丁里而不是插件里：托盘菜单由 Electron 主进程的 `DesktopTray` 构造，
+# 插件（profile 层）够不到它；唯一能改的是 main.js 本体。会话内重启按钮的插件
+# (@czy1326/dsh-restart-button) 自带一份 patch-asar 脚本做同一件事，但它只认
+# 0.2.1-rc.2/rc.3 的 main.js 指纹，且要按字节长度原地改写 asar —— 每升一次上游
+# 就得重做一次，失败还是静默的。这里走构建期补丁：锚点漂移会被
+# upgrade-dsh.sh 的 5b 核验抓到，不会静默丢失。
+TRAY_MARKER = 'dsh-tray-restart'
+TRAY_MENU_OLD = (
+    '\t\t\t{ type: "separator" },\n'
+    '\t\t\t{\n'
+    '\t\t\t\tlabel: messages.quitApplication,\n'
+    '\t\t\t\tclick: () => {\n'
+    '\t\t\t\t\tthis.options.quit();\n'
+    '\t\t\t\t}\n'
+    '\t\t\t}\n'
+    '\t\t]));'
+)
+TRAY_MENU_NEW = (
+    '\t\t\t{ type: "separator" },\n'
+    '\t\t\t// dsh-tray-restart: quit-and-open becomes one click. No quit\n'
+    '\t\t\t// confirmation here: the user already said they want it back.\n'
+    '\t\t\t{\n'
+    '\t\t\t\tlabel: `${messages.restartApplication} ${messages.aboutProduct}`,\n'
+    '\t\t\t\tclick: () => {\n'
+    '\t\t\t\t\tthis.options.restart();\n'
+    '\t\t\t\t}\n'
+    '\t\t\t},\n'
+    '\t\t\t{\n'
+    '\t\t\t\tlabel: messages.quitApplication,\n'
+    '\t\t\t\tclick: () => {\n'
+    '\t\t\t\t\tthis.options.quit();\n'
+    '\t\t\t\t}\n'
+    '\t\t\t}\n'
+    '\t\t]));'
+)
+TRAY_OPTIONS_OLD = (
+    '\t\t\tquit: () => {\n'
+    '\t\t\t\tapp.quit();\n'
+    '\t\t\t}\n'
+    '\t\t});'
+)
+TRAY_OPTIONS_NEW = (
+    '\t\t\tquit: () => {\n'
+    '\t\t\t\tapp.quit();\n'
+    '\t\t\t},\n'
+    '\t\t\t// dsh-tray-restart: the same relaunch route upstream uses for\n'
+    '\t\t\t// crash recovery, so the drain in finishQuit still runs and a\n'
+    '\t\t\t// running task is not cut off mid-write.\n'
+    '\t\t\trestart: () => {\n'
+    '\t\t\t\tif (quitting) return;\n'
+    '\t\t\t\tapp.relaunch();\n'
+    '\t\t\t\tquitWithoutConfirmation();\n'
+    '\t\t\t}\n'
+    '\t\t});'
+)
+
+
+def _apply_legacy_tray_restart(src):
+    """Add the restart entry to the tray menu.
+
+    Returns (text, status): 'applied', 'present' (already patched, so a re-run
+    against an install tree is a no-op), or 'missing: <diagnosis>'.
+    """
+    if TRAY_MARKER in src:
+        return src, 'present'
+    menu_hits = src.count(TRAY_MENU_OLD)
+    options_hits = src.count(TRAY_OPTIONS_OLD)
+    if menu_hits != 1 or options_hits != 1:
+        return src, 'missing: 托盘锚点命中 %d 处菜单 / %d 处构造参数（各需 1 处）' % (menu_hits, options_hits)
+    return src.replace(TRAY_MENU_OLD, TRAY_MENU_NEW).replace(TRAY_OPTIONS_OLD, TRAY_OPTIONS_NEW), 'applied'
+
+
+
+def apply_no_tray_close(src):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('quit_lifecycle', Path(__file__).with_name('patch-quit-lifecycle.py'))
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
+    old, new = lifecycle.OLD_CLOSE, lifecycle.NEW_CLOSE
+    if src.count(new) == 1:
+        return src, 'present'
+    if src.count(old) != 1:
+        return src, 'missing: no-tray close anchor drift'
+    return src.replace(old, new), 'applied'
+
+
+def apply_tray_restart(src):
+    import importlib.util
+    from pathlib import Path
+    patched, status = _apply_legacy_tray_restart(src)
+    if status.startswith('missing'):
+        return src, status
+    spec = importlib.util.spec_from_file_location('quit_lifecycle', Path(__file__).with_name('patch-quit-lifecycle.py'))
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
+    try:
+        patched, lifecycle_status = lifecycle.transform(patched)
+    except ValueError as error:
+        return src, 'missing: ' + str(error)
+    return patched, 'present' if patched == src else 'applied'
+
+
 def main() -> int:
-    path = sys.argv[1]
+    # --tray-restart-only 只打第 9 项，给已装好的树补一条托盘项时用：其余 8 项
+    # 在安装树上早就打过了，整套重跑会因为锚点已被改写而报一堆假"未应用"。
+    tray_only = '--tray-restart-only' in sys.argv[1:]
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if not args:
+        print('usage: patch-main.py <path-to-resources/app/lib/main.js> [--tray-restart-only]', file=sys.stderr)
+        return 2
+    path = args[0]
+    if not os.path.isfile(path):
+        print(f'error: 文件不存在：{path}', file=sys.stderr)
+        return 2
+    if tray_only:
+        src = open(path, encoding='utf8').read()
+        next_src, tray_status = apply_tray_restart(src)
+        if next_src != src:
+            open(path, 'w', encoding='utf8').write(next_src)
+        print(f'== {path}')
+        if tray_status.startswith('missing'):
+            print(f'  ✗ 未应用：托盘重启项 {tray_status[len("missing: "):]}')
+            return 1
+        print(f'  ✓ 托盘重启项（重启 / Relaunch）{"（已存在，跳过）" if tray_status == "present" else ""}')
+        print(f'  字节 {len(src)} -> {len(next_src)}')
+        return 0
     src = open(path, encoding='utf8').read()
     orig = src
     done = []
@@ -63,29 +192,24 @@ def main() -> int:
     )
 
     # 3) platform view argument ---------------------------------------------
-    # Up to 0.2.1 the platform was the last DesktopPlatformView argument
-    # (`... "darwin");`); 0.2.2 appends an overlay-blocked callback after it
-    # (`... "darwin", (owner) => ...);`). Exactly one occurrence across both
-    # forms must exist, so a missing or duplicated anchor still fails loudly.
-    pv_old = 'new DesktopPlatformView('
-    pv_arg = 'process.platform === "win32" ? "win32" : "darwin"'
+    # 0.2.2 给 DesktopPlatformView 的构造函数加了第 4 个参数（overlay blocked
+    # 回调），三元后面不再是 `);` 而是 `, (owner) =>`。所以只拿三元本身当锚点：
+    # 它在整个 bundle 里唯一，上游往后增删参数都不影响命中。
+    # 但「唯一」不等于「命中对地方」—— 还要确认它落在 DesktopPlatformView 的
+    # 实参括号内，否则宁可不打并报错，也不要改到别处同名三元上。
+    pv_old = 'process.platform === "win32" ? "win32" : "darwin"'
     pv_new = 'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"'
-    pv_forms = [pv_arg + ');', pv_arg + ', (owner) =>']
-    pv_counts = [src.count(f) for f in pv_forms]
-    if sum(pv_counts) != 1 or src.count(pv_old) != 1:
+    pv_hits = src.count(pv_old)
+    pv_call = src.find('new DesktopPlatformView(')
+    if pv_hits != 1 or pv_call == -1:
         missing.append(
-            f'PlatformView 平台参数透传 (found {pv_counts[0]}+{pv_counts[1]}, expected 1; '
-            f'DesktopPlatformView calls {src.count(pv_old)})'
+            f'PlatformView 平台参数透传 (三元命中 {pv_hits} 处，DesktopPlatformView 调用 {src.count("new DesktopPlatformView(")} 处)'
         )
+    elif not (pv_call < (pv_at := src.index(pv_old)) < src.find(');', pv_call)):
+        missing.append('PlatformView 平台参数透传 (锚点不在 DesktopPlatformView 实参内)')
     else:
-        form = pv_forms[0] if pv_counts[0] else pv_forms[1]
-        call = src.index(pv_old)
-        line_end = src.find('\n', call)
-        if src.find(form, call, line_end) == -1:
-            missing.append('PlatformView 平台参数透传 (anchor not inside the DesktopPlatformView call)')
-        else:
-            src = src.replace(form, pv_new + form[len(pv_arg):])
-            done.append('PlatformView 平台参数透传')
+        src = src.replace(pv_old, pv_new)
+        done.append('PlatformView 平台参数透传')
 
     # 4) + 5) helpers --------------------------------------------------------
     anchor = None
@@ -204,7 +328,15 @@ def main() -> int:
         '关窗：无托盘时退出而非隐藏',
     )
 
-    if src != orig:
+    # 9) tray restart entry --------------------------------------------------
+    status_src, tray_status = apply_tray_restart(src)
+    src = status_src
+    if tray_status.startswith('missing'):
+        missing.append('托盘重启项 ' + tray_status[len('missing: '):])
+    else:
+        done.append('托盘重启项（重启 / Relaunch）' + ('（已存在，跳过）' if tray_status == 'present' else ''))
+
+    if src != orig and not missing:
         open(path, 'w', encoding='utf8').write(src)
 
     print(f'== {path}')

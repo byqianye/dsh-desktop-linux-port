@@ -6,8 +6,20 @@ patch-mac-chrome.py 是幂等的（已注入就跳过），因此修复已注入
 """
 import sys
 import subprocess
+import shutil
 import runpy
 from pathlib import Path
+
+def python_executable() -> str:
+    """Choose a usable interpreter for child patch scripts.
+
+    Some redistributions expose `python3` as a wrapper; then `sys.executable` is
+    empty and `subprocess.call([sys.executable, ...])` dies with EACCES ''. Fall
+    back to PATH, and to the literal name as a last resort.
+    """
+    return sys.executable or shutil.which("python3") or "python3"
+
+
 
 OLD_CSS_BLOCK = """/* macOS vibrancy approximation: translucent sidebar over a blurred backdrop. */
 html[data-dsh-mac-chrome] [class*="_sidebarCol"] {
@@ -226,13 +238,13 @@ def main(app_dir: str) -> int:
         print(f'== {path}')
         print('\n'.join(notes))
     runpy.run_path(str(Path(__file__).with_name("patch-mac-chrome.py")))["upgrade_welcome_surface"](app_dir)
-    status = subprocess.call([sys.executable, str(Path(__file__).with_name("patch-kde-material.py")), app_dir])
+    status = subprocess.call([python_executable(), str(Path(__file__).with_name("patch-kde-material.py")), app_dir])
     if status:
         return status
-    status = subprocess.call([sys.executable, str(Path(__file__).with_name("patch-fullscreen-reveal.py")), app_dir])
+    status = subprocess.call([python_executable(), str(Path(__file__).with_name("patch-fullscreen-reveal.py")), app_dir])
     if status:
         return status
-    return subprocess.call([sys.executable, str(Path(__file__).with_name("patch-linux-identity.py")), app_dir])
+    return subprocess.call([python_executable(), str(Path(__file__).with_name("patch-linux-identity.py")), app_dir])
 
 
 if __name__ == '__main__':

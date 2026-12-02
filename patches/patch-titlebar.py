@@ -58,14 +58,31 @@ def main() -> int:
         )
         return match.group(1) + linux
 
-    sub_re(
-        r'(\t\t\.\.\.process\.platform === "win32" && primary \? \{\n[\s\S]*?\n\t\t\} : \{\},)',
-        _add_linux_main,
-        '主窗口：Linux 隐藏标题栏并启用系统装饰',
-    )
+    # 幂等守卫：打完一次后 win32 块仍唯一匹配，不加判断会再插一份（实测三段）。
+    if '...process.platform === "linux" && primary ? {' in src:
+        done.append('主窗口：Linux 隐藏标题栏并启用系统装饰（已在位）')
+    else:
+        sub_re(
+            r'(\t\t\.\.\.process\.platform === "win32" && primary \? \{\n[\s\S]*?\n\t\t\} : \{\},)',
+            _add_linux_main,
+            '主窗口：Linux 隐藏标题栏并启用系统装饰',
+        )
 
     # 2) Welcome window: same treatment (its win32 branch uses a fixed symbol color).
-    sub(
+    #
+    # 同样要幂等守卫：打完一次后 win32 分支体仍然唯一匹配，若不加判断会再插一份，
+    # 白得一个重复的 Linux 分支（实测连跑两次就出现三段）。
+    LINUX_WELCOME = ('\t\t...platform === "linux" ? {\n'
+                     '\t\t\ttitleBarStyle: "hidden",\n'
+                     '\t\t\ttitleBarOverlay: {\n'
+                     '\t\t\t\theight: 42,\n'
+                     '\t\t\t\tsymbolColor: nativeTheme.shouldUseDarkColors ? "#f9fafb" : "#0f1115"\n'
+                     '\t\t\t}\n'
+                     '\t\t} : {},')
+    if LINUX_WELCOME in src:
+        done.append('欢迎窗口：Linux 隐藏标题栏并启用系统装饰（已在位）')
+    else:
+        sub(
         '\t\t...platform === "win32" ? {\n'
         '\t\t\ttitleBarStyle: "hidden",\n'
         '\t\t\ttitleBarOverlay: {\n'
@@ -83,16 +100,10 @@ def main() -> int:
         '\t\t\t\theight: 42\n'
         '\t\t\t},\n'
         '\t\t\tbackgroundMaterial: "acrylic"\n'
-        '\t\t} : {},\n'
-        '\t\t...platform === "linux" ? {\n'
-        '\t\t\ttitleBarStyle: "hidden",\n'
-        '\t\t\ttitleBarOverlay: {\n'
-        '\t\t\t\theight: 42,\n'
-        '\t\t\t\tsymbolColor: nativeTheme.shouldUseDarkColors ? "#f9fafb" : "#0f1115"\n'
-        '\t\t\t}\n'
-        '\t\t} : {},',
-        '欢迎窗口：Linux 隐藏标题栏并启用系统装饰',
-    )
+            '\t\t} : {},\n'
+            + LINUX_WELCOME,
+            '欢迎窗口：Linux 隐藏标题栏并启用系统装饰',
+        )
 
     if src != orig:
         open(path, 'w', encoding='utf8').write(src)

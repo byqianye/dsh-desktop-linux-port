@@ -1,10 +1,28 @@
 # DeepSeek Harness — Linux 移植源码包
 
-把官方 **macOS arm64** 安装包（`DeepSeek Harness 0.2.2-rc.1.dmg`）里的应用载荷，
+把官方 **macOS arm64** 安装包里的应用载荷，
 重新打包成 Linux 桌面发行包（AppImage / deb / pacman / rpm，x86_64 + aarch64），
 全部格式统一使用 **zstd** 压缩。
 
 本目录是**可复现的移植工具链**：官方 dmg + 若干公开下载物 → 8 个 Linux 安装包（AppImage / bundled.deb / pkg.tar.zst / rpm × 两架构）。
+
+## 仓库来源与 rc.5 修复
+
+本仓库 fork 自 [`macOS-Terminal/deepseek-harness-desktop-linux`](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，上游由 [macOS-Terminal](https://github.com/macOS-Terminal) 维护；本仓库由 [@byqianye](https://github.com/byqianye) 维护。此项目保留上游 Git 历史，并在其 Linux 移植工具链上维护 DSH Desktop 修复；它不是 DeepSeek 官方 Linux 发行版。
+
+针对 DSH Desktop `0.2.2-rc.5`，本分支加入可取消的托盘重启、无托盘关闭清理、固定事件码诊断、Linux 资源清单，以及更新/打包前的补丁锚点和清单门禁。修复同步到 `portable-tauri-app-install` skill 的 `port-macos-to-linux` 模块。操作步骤见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)。
+
+已验证：工作树 51 项测试、已安装 skill 资产 25 项测试、rc.5 资源重放 32,351 个清单条目。真实 GUI 操作和完整发行包构建仍待人工验收。
+
+## 快速开始（只装到本机，不产安装包）
+
+```bash
+./upgrade-dsh.sh --check     # 应用版本 + 移植工具链上游更新状态
+./upgrade-dsh.sh             # 取 dmg → 重打包 → 打补丁 → 冒烟 → 切 current
+```
+
+升级细节与「工具链跟上游合并」规则见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)；
+从零手工重建见 [`docs/AGENT_PROMPT_REBUILD.md`](docs/AGENT_PROMPT_REBUILD.md)。
 
 ---
 
@@ -13,7 +31,7 @@
 ```
 dsh-desktop-linux-source/
 ├── patches/                     逆向/适配补丁（按顺序执行）
-│   ├── patch-main.py            平台准入、resources 根、打包态判定、托盘、窗口控制 IPC
+│   ├── patch-main.py            平台准入、resources 根、打包态判定、托盘（含重启项）、窗口控制 IPC
 │   ├── patch-titlebar.py        隐藏原生标题栏（历史版本，被 patch-mac-chrome 取代）
 │   ├── patch-fingerprint.py     放宽 node-addon-require-builtin 的 V8 指纹白名单
 │   ├── patch-mac-chrome.py      macOS 风格窗口装饰（左置交通灯 + 侧栏毛玻璃）
@@ -24,13 +42,22 @@ dsh-desktop-linux-source/
 │   └── verify-image-worker.cjs  隔离效果自检脚本
 ├── netlink-guard/               Chromium netlink 收包失败退避守卫
 ├── icons/                       桌面项与 16→512 全套 hicolor 图标
+├── upgrade-dsh.sh               ★ 一条命令装机：取 dmg → 重打包 → 补丁 → 冒烟 → 切 current
+├── swap-native-linux.sh         原生包替换（删 darwin、装 linux，含 sandbox-acl 版本对齐）
 ├── build-packages.sh            打全部格式（deb×2 / pkg / rpm / AppImage）
+├── build-linux-ready-archive.sh 打可移植 tar.xz
+├── trim-app-tree.sh             裁剪应用树（去 lproj、无用 runtime）
 ├── install-image-worker.sh      把 Sharp 替身包装入某个应用树
-├── verify-launch-x64.sh         五种格式逐个解包并实测启动
+├── verify-launch-x64.sh         四种格式逐个解包并实测启动
+├── refresh-desktop-entry.sh     桌面项/启动器注释里的版本号刷成 current（升级第 8b 步）
+├── tools/unpack-asar.py         app.asar → resources/app 目录
+├── tests/                       补丁脚本单元测试（python3 -m unittest discover -s tests -p 'test_*.py'）
 ├── docs/
+│   ├── UPGRADE-FLOW.md          ★ 升级流程 + 「工具链跟上游」的合并规则
 │   ├── ARTIFACTS.md             产物说明：安装方式、依赖策略、验证记录
 │   ├── CHANGELOG.md             完整变更日志（含各修复的根因）
-│   └── SHA256SUMS.txt           本次构建 10 个产物的校验和
+│   ├── AGENT_PROMPT*.md         交给其它 agent 的重建提示词
+│   └── SHA256SUMS.txt           最近一轮 8 个产物的校验和
 └── README.md                    本文件
 ```
 
@@ -177,7 +204,7 @@ python3 patches/patch-fingerprint.py \
 
 | 补丁 | 作用 | 不改会怎样 |
 |---|---|---|
-| `patch-main.py` | 平台准入放行 linux；`DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED`；托盘放行并改用 PNG；无托盘时关窗退出 | 启动即抛 `unsupported platform` |
+| `patch-main.py` | 平台准入放行 linux；`DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED`；托盘放行并改用 PNG；托盘加「重启」项（`app.relaunch()`）；无托盘时关窗退出 | 启动即抛 `unsupported platform`；托盘只有打开/退出，改完插件只能手动退出再开 |
 | `patch-titlebar.py` | 隐藏系统原生标题栏（为 `patch-mac-chrome.py` 提供锚点） | 顶部出现系统原生标题栏 |
 | `patch-mac-chrome.py` | 复用应用自带的 `data-windows-titlebar` 模式获得顶部预留带与拖拽区，绘制左上交通灯，侧栏毛玻璃（串联 KDE/全屏/Wayland 标识补丁） | 顶部有原生标题栏、按钮在右侧 |
 | `patch-fingerprint.py` | 按 ELF 符号定位 `Matches` 函数并放宽 V8 指纹匹配（x64 `0x1808f`、arm64 `0x1e1e4`） | 非白名单指纹的 Electron 启动失败 |
@@ -193,7 +220,13 @@ python3 patches/patch-fingerprint.py \
 
 - 把真正的 `sharp` 移入 `node_modules/.sharp-native-backup/`；
 - 在 `resources/image-worker/` 下建立私有依赖闭包（standalone Node 读不了 asar）；
-- 安装替身包，使 `require("sharp")` 走到 out-of-process worker。
+- 安装替身包，使 `require("sharp")` 走到 out-of-process worker；
+- worker 按内容 digest 去重句柄、按空闲时间回收，客户端在 terminal 调用期间
+  pin 住源。多图并发不会再把在途源挤掉（旧版症状是偶发
+  `Unsupported or malformed image data.`）。
+
+脚本可重复执行：第二次安装会从 `.sharp-native-backup/sharp` 取原生包，不会把
+facade 复制进 worker 闭包；装完末尾会用自带 Node 跑一次 PNG 编解码自检。
 
 ⚠️ 打包前**务必删除** `node_modules/.sharp-native-backup/`，否则会白占体积。
 `build-packages.sh` 会强制重复执行该安装并删除备份；`tests/test-image-worker.sh`
@@ -354,7 +387,8 @@ qemu-aarch64-static -L <sysroot> out-arm64/resources/runtime/.../node -e "consol
 | `desktop policy: unsupported platform` | `patch-main.py` 没打 |
 | `unsupported Electron runtime fingerprint` | `patch-fingerprint.py` 没打 |
 | 启动即 `EADDRINUSE 127.0.0.1:19387` | 已有一个实例在跑（应用固定用这个端口），先关掉 |
-| 图片一发就整个应用崩 | 检查 sharp 是否有 `Out-of-process Sharp facade` 标记、`resources/image-worker/` 是否完整；原生包与 facade 的入口路径相同，不能只看路径 |
+| 图片一发就整个应用崩 | Sharp 替身包没装好：检查 `resources/image-worker/` 是否完整，以及 `sharp` 是否带 `Out-of-process Sharp facade` 标记（原生包与 facade 入口路径相同，不能只看路径） |
+| 图片一多就报 `Unsupported or malformed image data.` | image-worker 是旧版句柄缓存（无 pin/去重）。重跑 `install-image-worker.sh`，再跑 `verify-image-worker.cjs`，确认输出 `facade 已包含句柄租约修复 (dsh-image-worker/2)` |
 | syslog 反复出现 `Failed to recv from netlink socket` | Chromium 收包失败后无退避重试；确认 `resources/netlink-guard/` 存在并从标准启动器启动。紧急诊断可用 `DSH_NETLINK_GUARD=0`，日常不要关闭 |
 | 侧栏折叠后无法展开 / 侧栏右缘缺口 / 文字发灰 | 均因 `backdrop-filter` 放在侧栏元素上（旧版缺陷）。现由独立层 `#dsh-mac-vibrancy` 承担模糊，且插在 `#root` 之前 + `z-index:-1` |
 | 内容区左上角露白、全屏布局不对 | 应用给 `_centerCol` 的 16px 圆角 + 缺全屏规则；已置零圆角并对齐 macOS 全屏（隐藏交通灯、折叠键靠左） |
@@ -368,8 +402,8 @@ qemu-aarch64-static -L <sysroot> out-arm64/resources/runtime/.../node -e "consol
 
 ---
 
-## 七、许可与声明
+## 七、来源与许可
 
-- 应用本体版权归 **DeepSeek**，本工具链只做重新打包，不修改业务逻辑；
-- 请遵守原应用的许可条款，勿将重打包产物用于商业分发；
+- 上游 GitHub 仓库当前未声明项目许可证（GitHub API 返回 `license: null`，根目录也没有 `LICENSE` 或 `COPYING` 文件）。本 fork 未新增或替代许可证。
+- DSH Desktop、依赖项和打包资源仍保留其原始来源及文件内声明；本仓库不代表上游或 DeepSeek。
 - 官方无 Linux 更新源，产物已移除 `app-update.yml`，升级需重新打包。

@@ -61,12 +61,20 @@ cp "$ROOT/image-worker-src/worker.cjs" "$WORKER/worker.cjs"
 # --------------------------------------------------- private sharp closure ---
 # Only what `sharp` needs to load libvips out of process: the JS package itself plus
 # the platform binaries and its two runtime dependencies.
+#
+# Re-running this script must not copy the facade into its own worker closure: after a
+# first install `$NM/sharp` is the facade, and its only file is `dist/index.cjs`. The
+# original native package always lives in `.sharp-native-backup/sharp` once installed.
 rm -rf "$W/@img" "$W/detect-libc" "$W/semver"
 if [ "$NATIVE_SHARP" != "$W/sharp" ]; then
   rm -rf "$W/sharp"
   cp -a "$NATIVE_SHARP" "$W/sharp"
 fi
 mkdir -p "$W/@img"
+if [ ! -f "$W/sharp/dist/sharp.cjs" ]; then
+  echo "worker 闭包里的 sharp 仍是 facade 或缺少 dist/sharp.cjs，拒绝继续" >&2
+  exit 1
+fi
 cp -a "$NM/@img/colour" "$W/@img/colour"
 cp -a "$NM/@img/sharp-linux-$ARCH" "$W/@img/sharp-linux-$ARCH"
 cp -a "$NM/@img/sharp-libvips-linux-$ARCH" "$W/@img/sharp-libvips-linux-$ARCH"
@@ -83,7 +91,8 @@ if ! is_facade "$NM/sharp"; then
   mkdir -p "$NM/.sharp-native-backup"
   mv "$NM/sharp" "$NM/.sharp-native-backup/sharp"
 fi
-SHARP_VER="$(python3 -c "import json; print(json.load(open('$W/sharp/package.json'))['version'])" 2>/dev/null || echo 0.35.5)"
+SHARP_VER="$(python3 -c "import json; print(json.load(open('$W/sharp/package.json'))['version'])" 2>/dev/null)" \
+  || { echo "读不到 $W/sharp/package.json 的版本（原生包不完整？）" >&2; exit 1; }
 FACADE="$NM/sharp"
 rm -rf "$FACADE"
 mkdir -p "$FACADE/dist"
@@ -154,4 +163,20 @@ node --check "$WORKER/worker.cjs"
 node --check "$FACADE/dist/index.cjs"
 
 echo "  facade: $FACADE"
+
+# Smoke-test the private closure on the bundled Node before declaring success.
+NODE_BIN="$SRC/runtime/primary-runtime/dependencies/node/bin/node"
+if [ -x "$NODE_BIN" ]; then
+  "$NODE_BIN" -e '
+    const sharp = require(process.argv[1]);
+    sharp({ create: { width: 8, height: 8, channels: 3, background: "#123456" } })
+      .png().toBuffer()
+      .then((buf) => sharp(buf).metadata())
+      .then((md) => {
+        if (md.format !== "png" || md.width !== 8) throw new Error("bad metadata: " + JSON.stringify(md));
+        process.stdout.write("  worker 闭包自检: png " + md.width + "x" + md.height + "\n");
+      })
+      .catch((error) => { console.error("  worker 闭包自检失败: " + error.message); process.exit(1); });
+  ' "$W/sharp" || { echo "worker 闭包不可用" >&2; exit 1; }
+fi
 echo "  ✓ image-worker 布局与语法自检通过"

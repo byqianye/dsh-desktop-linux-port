@@ -15,6 +15,8 @@ APP="$B/$TREE/resources/app"
 
 echo "######## ① patch-main.py ########"
 python3 "$B/patches/patch-main.py" "$APP/lib/main.js"
+install -m 0644 "$B/diagnostics-src/dsh-diagnostics.cjs" "$APP/lib/dsh-diagnostics.cjs"
+python3 "$B/patches/patch-diagnostics.py" "$APP/lib/main.js"
 
 echo; echo "######## ② patch-titlebar.py ########"
 python3 "$B/patches/patch-titlebar.py" "$APP/lib/main.js"
@@ -35,3 +37,10 @@ for p in desktopResourcesRoot desktopIsPackaged linux-window-control syncing fsy
 for p in desktopResourcesRoot desktopIsPackaged linux-window-control syncTilingFullscreen dsh-mac-vibrancy; do
   printf '  %-24s %s\n' "$p" "$(grep -rl "$p" "$APP/lib" 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')"
 done
+
+echo; echo "######## 补丁语法与最终清单核验 ########"
+python3 "$B/patches/patch-quit-lifecycle.py" "$APP/lib/main.js" --check
+python3 "$B/patches/patch-diagnostics.py" "$APP/lib/main.js" --check
+node --check "$APP/lib/main.js"
+python3 "$B/scripts/runtime-manifest.py" "$B/$TREE/resources" --arch "$ARCH"
+python3 "$B/scripts/runtime-manifest.py" "$B/$TREE/resources" --arch "$ARCH" --check

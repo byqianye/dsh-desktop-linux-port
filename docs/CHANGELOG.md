@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] — 2026-12-08 — 同版本重建与隔离升级
+
+- 增加 `--rebuild` 和 `--build-only`，检查模式与构建参数冲突时先于写盘退出。
+- 修复发布树不存在的 ASAR 提取入口，改用 `scripts/extract-asar.py` 并传入归档文件。
+- 冒烟使用独立 HOME、DSH_HOME、XDG 目录与 userData；要求 cookie 跳转后 HTTP 200，按进程组清理。移除依赖本机私有脚本且错误使用 ERE 前瞻的 roster 判定。
+- 同版安装保留原目录，复制清单复核后原子切换指针。新增入口、隔离 HTTP 和复制切换回归。
+- 66 项回归、真实 x86_64 构建、Wayland 界面和模式菜单已验证；详见 [验证记录](VALIDATION.md)。
+
 ## [Unreleased] — 2026-12-02 — DSH Desktop 0.2.2-rc.5 Linux 修复
 
 ### 修复

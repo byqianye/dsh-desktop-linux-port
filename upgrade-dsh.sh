@@ -14,6 +14,8 @@
 #   upgrade-dsh.sh --check         # 只检查有没有新版，不构建
 #   upgrade-dsh.sh --dmg <path>    # 用指定 dmg
 #   upgrade-dsh.sh --keep          # 构建完不切换 current
+#   upgrade-dsh.sh --rebuild       # 同版本也重新构建（载荷或工具链更新）
+#   upgrade-dsh.sh --build-only    # 清单校验后退出，不启动、不安装、不刷新桌面项
 #
 # 退出码: 0 成功 / 1 失败 / 2 无需升级
 set -uo pipefail
@@ -33,12 +35,16 @@ fi
 MODE=upgrade
 DMG_SRC=""
 SWITCH=1
+REBUILD=0
+BUILD_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check; shift ;;
     --dmg) DMG_SRC="${2:?--dmg 需要路径}"; shift 2 ;;
     --keep) SWITCH=0; shift ;;
+    --rebuild) REBUILD=1; shift ;;
+    --build-only) BUILD_ONLY=1; shift ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
@@ -48,6 +54,10 @@ say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 info() { printf '%s %s\n' "$LOG_PREFIX" "$*"; }
 fail() { printf '\033[31m%s ✗ %s\033[0m\n' "$LOG_PREFIX" "$*" >&2; exit 1; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+
+if [ "$MODE" = check ] && { [ "$REBUILD" = 1 ] || [ "$BUILD_ONLY" = 1 ]; }; then
+  fail "--check 与 --rebuild/--build-only 冲突"
+fi
 
 mkdir -p "$DL" "$OTHERS" "$WORKTREE"
 
@@ -138,8 +148,8 @@ RES="$APP_DIR/DeepSeek Harness.app/Contents/Resources"
 [ -d "$RES" ] || fail "找不到 app 的 Resources 目录"
 ok "上游版本: $NEW_VER"
 
-if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ]; then
-  info "已是最新版本，无需升级（要强制重建请先删 current 或换 --dmg）"
+if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ] && [ "$REBUILD" = 0 ]; then
+  info "已安装相同版本；载荷或工具链更新时使用 --rebuild 重建"
   exit 2
 fi
 if [ "$MODE" = check ]; then
@@ -226,7 +236,7 @@ fi
 say "3/8 展开应用载荷"
 OUT_TREE="$B/out-$NEW_VER"
 rm -rf "$OUT_TREE"; mkdir -p "$OUT_TREE/resources"
-python3 "$B/tools/unpack-asar.py" "$RES" "$OUT_TREE/resources/app" || fail "asar 展开失败"
+python3 "$B/scripts/extract-asar.py" "$RES/app.asar" "$OUT_TREE/resources/app" || fail "asar 展开失败"
 
 # Electron 骨架
 [ -f "$DL/electron-44.7.0-linux-x64.zip" ] || fail "缺少 dl/electron-44.7.0-linux-x64.zip"
@@ -364,66 +374,31 @@ node --check "$MAIN_JS" >/dev/null || fail "最终 main.js 语法检查失败"
 python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 || fail "Linux资源清单生成失败"
 python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 --check || fail "Linux资源清单校验失败"
 
-NODE_BIN="$OUT_TREE/resources/runtime/primary-runtime/dependencies/node/bin/node"
-SMOKE_UD="$(mktemp -d)"
-info "启动测试（独立 userData，避免单实例锁）…"
-( cd "$OUT_TREE" && env -u ELECTRON_RUN_AS_NODE timeout 75 ./deepseek-harness \
-    --user-data-dir="$SMOKE_UD" > "$WORKTREE/smoke.log" 2>&1 ) &
-SMOKE_PID=$!
-for _ in $(seq 1 30); do
-  sleep 2
-  grep -q 'dsh web: http://' "$WORKTREE/smoke.log" && break
-done
-if grep -q 'dsh web: http://' "$WORKTREE/smoke.log"; then
-  URL="$(grep -o 'dsh web: http://[^ ]*' "$WORKTREE/smoke.log" | head -1 | sed 's/dsh web: //')"
-  ok "服务已起: ${URL%%\?*}"
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' "$URL" 2>/dev/null)"
-  info "登录页 HTTP $CODE（303 表示 token 换 cookie，正常）"
-  TOKEN_OK="$(curl -s -c "$SMOKE_UD/ck" -L -o "$SMOKE_UD/p.html" -w '%{http_code}' "$URL" 2>/dev/null)"
-  [ "$TOKEN_OK" = 200 ] && ok "跟随重定向后 HTTP 200（页面 $(stat -c%s "$SMOKE_UD/p.html" 2>/dev/null) 字节）" ||
-    info "!! 页面取回异常: HTTP $TOKEN_OK"
-else
-  pkill -f "$OUT_TREE/deepseek-harness" 2>/dev/null
-  rm -rf "$SMOKE_UD"
-  fail "启动测试失败，日志见 $WORKTREE/smoke.log"
+if [ "$BUILD_ONLY" = 1 ]; then
+  info "--build-only：构建与清单校验完成，产物在 $OUT_TREE；尚未启动或安装"
+  exit 0
 fi
-pkill -f "$OUT_TREE/deepseek-harness" 2>/dev/null; sleep 1
-rm -rf "$SMOKE_UD"
 
-# Agent 预设回归：标准/PTC/极简/cordis 必须全部 broken=(无)
-if [ -f "$HOME/.dsh/tools/roster.mjs" ]; then
-  info "Agent 预设回归…"
-  ROSTER_OUT="$(DSH_HOME="$HOME/.dsh" timeout 150 "$NODE_BIN" "$HOME/.dsh/tools/roster.mjs" \
-      "$OUT_TREE/resources/app/dsh" "$HOME/.dsh/profiles/desktop" 2>&1)"
-  echo "$ROSTER_OUT" | grep -E '^  [a-z-]+: broken=' | sed 's/^/  /'
-  if echo "$ROSTER_OUT" | grep -qE '^  (standard|ptc|minimal|cordis): broken=(?!\(无\)).+'; then
-    fail "官方四预设存在 broken —— 通常是 dsh-sandbox-windows-acl 缺失或版本不符"
-  fi
-  if echo "$ROSTER_OUT" | grep -qE '^  .+: broken='; then
-    BROKEN_ANY="$(echo "$ROSTER_OUT" | grep -E '^  .+: broken=' | grep -v '(无)')"
-    [ -n "$BROKEN_ANY" ] && info "!! 非官方预设 broken（多为插件 peer 不匹配，见下）:
-$BROKEN_ANY"
-  fi
-  ok "官方四预设全部正常"
-else
-  info "跳过 roster（~/.dsh/tools/roster.mjs 不存在）"
-fi
+info "启动测试（独立 HOME/DSH_HOME/userData）…"
+python3 "$B/scripts/smoke-tree.py" "$OUT_TREE" --work "$WORKTREE" || fail "启动测试失败，日志见 $WORKTREE/smoke.log"
 
 # ── 8. 安装与切换 ────────────────────────────────────────────────────────
 say "8/8 安装"
 TARGET="$APPS/$NEW_VER-official"
 if [ -e "$TARGET" ]; then
-  BAK="$TARGET.rollback-$(date +%Y%m%d%H%M%S)"
-  info "目标已存在，改名为回滚点: $(basename "$BAK")"
-  mv "$TARGET" "$BAK"
+  TARGET="$(mktemp -d "$APPS/$NEW_VER-official.rebuild-XXXXXX")" || fail "创建同版安装目录失败"
+  info "保留现有目录，同版重建安装到: $(basename "$TARGET")"
+else
+  mkdir "$TARGET" || fail "创建安装目录失败"
 fi
-cp -a "$OUT_TREE" "$TARGET" || fail "复制到 $TARGET 失败"
+cp -a "$OUT_TREE/." "$TARGET/" || fail "复制到 $TARGET 失败"
+python3 "$B/scripts/runtime-manifest.py" "$TARGET/resources" --arch x64 --check || fail "安装副本清单校验失败"
 ok "已安装 $TARGET ($(du -sh "$TARGET" | cut -f1))"
 
 if [ "$SWITCH" = 1 ]; then
   PREV="$(readlink "$APPS/current" 2>/dev/null)"
-  ( cd "$APPS" && ln -s "$NEW_VER-official" current.new && mv -Tf current.new current ) || fail "切换 current 失败"
-  ok "current → $NEW_VER-official"
+  ( cd "$APPS" && ln -s "$(basename "$TARGET")" "current.new.$$" && mv -Tf "current.new.$$" current ) || fail "切换 current 失败"
+  ok "current → $(basename "$TARGET")"
   [ -n "$PREV" ] && info "回滚命令: cd '$APPS' && ln -s '$PREV' current.new && mv -Tf current.new current"
 else
   info "--keep：未切换 current，产物在 $TARGET"

@@ -31,11 +31,22 @@ git fetch upstream
 ./upgrade-dsh.sh --check      # 只查有没有新版（exit 2 = 已最新）
 ./upgrade-dsh.sh --keep       # 构建但不切 current
 ./upgrade-dsh.sh --dmg <path> # 用指定 dmg
+./upgrade-dsh.sh --rebuild    # 版本相同时仍重建
+./upgrade-dsh.sh --rebuild --build-only # 只构建并校验；不启动、不安装、不刷新桌面项
 ```
 
 脚本做八步：取 dmg → 核对原生模块版本 → 展开载荷 → 平台适配 → 打补丁 →
-重放 O3/O4 → 冒烟测试（真启动 + 官方四预设回归 + image-worker 图片链路回归）→
-安装并切 current。
+重放 O3/O4 → 隔离冒烟（独立 HOME/DSH_HOME/userData、带 cookie 跟随重定向的 HTTP 200；图片链路已在 5c 验证）→ 安装并切 current。
+
+`--build-only` 在生命周期、诊断、语法和资源清单校验后退出，启动验证需另行执行：
+
+```bash
+python3 scripts/smoke-tree.py out-0.2.2-rc.5 --work work
+```
+
+冒烟仅使用内置默认 profile，不加载用户插件或本机私有 roster 脚本。它检查 HTTP 页面就绪；四模式菜单与账号/插件业务流程需要分别验证。失败会停止安装并保存脱敏日志。
+
+同版本目标已存在时，使用新的 `*-official.rebuild-*` 目录；旧安装保留原路径。复制完成后再次校验清单，再原子切换 `current`。当前进程继续使用旧目录，下次启动生效。回滚时按脚本输出将 `current` 原子指回原目标。
 
 > 图片链路回归（5c/8）会跑 `image-worker-src/verify-image-worker.cjs`：四种格式、
 > 24 个不同源并发、坏数据、Electron 进程无 libvips、facade 版本
@@ -49,7 +60,7 @@ git fetch upstream
 
 - 版本号自动取自 dmg 内目录名，再写进 `runtime.json` 的 `desktopVersion`。
 - `dl/linux-x64/` 的原生包只有在上游换了原生模块版本时才需要重取。判断依据：
-  比对 dmg 里 darwin 包的版本与已装 Linux 包版本。历史情况：
+  人工比对 dmg 里 darwin 包、缓存 tgz 与已装 Linux 包版本。当前入口打印版本并检查缓存存在性，不自动完成全部版本比较；runtime 复用也须先核对实际解释器与载荷声明。历史情况：
   - 0.2.1-rc.5 → 0.2.2-rc.1：**全部未变**（sharp 0.35.5 / libvips 1.3.4 /
     sherpa 1.13.8 / koffi 3.1.1 / ripgrep 1.18.0 / addon-system 0.1.2 /
     libreoffice 0.1.5），`dl/` 直接复用。

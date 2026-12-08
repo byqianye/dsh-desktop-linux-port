@@ -1,0 +1,31 @@
+# rc.5 Linux 应用树验证记录
+
+验证日期：2026-12-08（Asia/Shanghai）。未更改产品版本号。
+
+## 输入与上游
+
+- 官方滚动下载仍为 `0.2.2-rc.5`：[macOS arm64 DMG](https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg)。本次下载 276,235,917 字节，SHA256 `a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9`，HTTP Last-Modified 为 2026-11-27 03:23:01 GMT。
+- fork 基线 `122fb23752c62e843fe2f2bdc3f88607f2d042dd` 包含已核验上游 main `345e2bc4f5cb1d7da0a6c9b031071b36b7e1a1f0`。无缺失的上游提交。
+- 缓存 Linux 原生包对照载荷检查：sharp 0.35.5、libvips 1.3.4、sherpa 1.13.8、koffi 3.1.1、ripgrep 1.18.0、addon-require-builtin 0.1.9、addon-system 0.1.2、node-pty 1.2.0-beta.15。LibreOffice JS 包为 0.2.3，Linux wasm 后端包为 0.1.5，二者是不同包。
+- 实际解释器：Electron 44.7.0、Node 24.21.0、Python 3.12.14；运行载荷沿用已安装的同版本 Linux runtime。
+
+## 实测
+
+- `python3 -m unittest discover -s tests -p 'test_*.py'`：66 项通过。包括补丁锚点、生命周期、脱敏诊断、资源清单、同版重建入口、隔离环境、cookie 跳转、失败清理与同版复制/指针切换。负向锚点样本输出错误是预期断言。
+- `bash -n upgrade-dsh.sh`、新增 Python 脚本编译检查通过。
+- `--rebuild --build-only` 真实构建通过，提取打包内文件 20,151 与 unpacked 文件 1,675；32,283 条 Linux 资源清单生成与复核通过，原生 ELF 架构均为 x86-64。
+- 图片链路验证 JPEG/PNG/WebP/GIF、大图、动画 GIF、坏数据、24 源并发及 Electron 无 libvips，全部通过。
+- 独立 HOME/DSH_HOME/userData 中实际启动 Electron Wayland 主窗口，主界面与标准/PTC/极简/创造模式菜单显示正常。
+- 独立 HTTP 冒烟：带 cookie 完成 token 跳转后 HTTP 200，页面 41,916 字节；结束后回收进程组。
+- 完整 `--rebuild --keep --dmg <DMG>` 在临时 HOME 中退出 0，覆盖构建、冒烟、复制、安装清单复核与桌面元数据刷新。
+- 正式新目录安装后从该路径再次隔离启动，HTTP 200；启动前后均通过 32,283 项清单复核。旧安装保留原路径，`current` 原子切到新目录，下次启动生效。
+
+## 已发现并修正的失败
+
+发布树升级入口原来引用缺失的 `tools/unpack-asar.py`，真实构建在提取步骤退出。现改用仓库内提取脚本并传入 `app.asar` 文件，重跑构建成功。旧冒烟使用真实 HOME、本机私有 roster 脚本及无效 ERE 前瞻；现改成隔离 HTTP 检查，模式菜单另做真实 GUI 验证。
+
+## 边界
+
+未生成本轮 AppImage/deb/rpm/pacman 发行包；未验证 arm64、真实模型请求、用户账号、第三方插件联调及长时间稳定性。托盘取消重启、退出与诊断有源码回归；真实桌面逐项人工操作仍应复验。
+
+最短人工检查：退出旧版后从原桌面入口启动，确认工作区/历史会话/插件可见；新建会话发送文本和图片；在有运行任务时点托盘重启并取消，确认任务继续；正常退出后检查 Host 子进程退出。发现异常时将 `current` 指回保留的旧安装目录。

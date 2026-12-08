@@ -12,13 +12,14 @@
 
 针对 DSH Desktop `0.2.2-rc.5`，本分支加入可取消的托盘重启、无托盘关闭清理、固定事件码诊断、Linux 资源清单，以及更新/打包前的补丁锚点和清单门禁。修复同步到 `portable-tauri-app-install` skill 的 `port-macos-to-linux` 模块。操作步骤见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)。
 
-已验证：工作树 51 项测试、已安装 skill 资产 25 项测试、rc.5 资源重放 32,351 个清单条目。真实 GUI 操作和完整发行包构建仍待人工验收。
+本次已验证：工具链 66 项回归、rc.5 x86_64 应用树构建、32,283 个 Linux 资源清单条目、隔离 HTTP 200、Wayland 真实主界面及四种官方模式菜单。发行格式打包、arm64 和真实账号联调未验证。输入摘要与验证边界见 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
 
 ## 快速开始（只装到本机，不产安装包）
 
 ```bash
 ./upgrade-dsh.sh --check     # 应用版本 + 移植工具链上游更新状态
-./upgrade-dsh.sh             # 取 dmg → 重打包 → 打补丁 → 冒烟 → 切 current
+./upgrade-dsh.sh             # 取 dmg → 重打包 → 打补丁 → 隔离冒烟 → 切 current
+./upgrade-dsh.sh --rebuild --build-only # 同版本重建，只生成并校验应用树
 ```
 
 升级细节与「工具链跟上游合并」规则见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)；
@@ -50,7 +51,8 @@ dsh-desktop-linux-source/
 ├── install-image-worker.sh      把 Sharp 替身包装入某个应用树
 ├── verify-launch-x64.sh         四种格式逐个解包并实测启动
 ├── refresh-desktop-entry.sh     桌面项/启动器注释里的版本号刷成 current（升级第 8b 步）
-├── tools/unpack-asar.py         app.asar → resources/app 目录
+├── scripts/extract-asar.py      app.asar → resources/app 目录
+├── scripts/smoke-tree.py        独立 HOME/profile 启动与 HTTP cookie 冒烟
 ├── tests/                       补丁脚本单元测试（python3 -m unittest discover -s tests -p 'test_*.py'）
 ├── docs/
 │   ├── UPGRADE-FLOW.md          ★ 升级流程 + 「工具链跟上游」的合并规则

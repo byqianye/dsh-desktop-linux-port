@@ -1,399 +1,122 @@
-# DeepSeek Harness — Linux 移植源码包
+# DeepSeek Harness Linux 移植与升级工具链
 
-把官方 **macOS arm64** 安装包里的应用载荷，
-重新打包成 Linux 桌面发行包（AppImage / deb / pacman / rpm，x86_64 + aarch64），
-全部格式统一使用 **zstd** 压缩。
+这是社区维护的 Linux 移植工具链，不是 DeepSeek 官方 Linux 发行版。它从官方 macOS arm64 DMG 提取应用载荷，替换 Linux 原生模块与运行时，重放 Linux 补丁，并支持把构建好的 x86_64 应用树安装到用户目录。
 
-本目录是**可复现的移植工具链**：官方 dmg + 若干公开下载物 → 8 个 Linux 安装包（AppImage / bundled.deb / pkg.tar.zst / rpm × 两架构）。
+本仓库 fork 自 [macOS-Terminal/deepseek-harness-desktop-linux](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，由 [@byqianye](https://github.com/byqianye) 维护。产品版本号跟随上游，不因移植修改。
 
-## 仓库来源与 rc.5 修复
+## 当前验证状态
 
-本仓库 fork 自 [`macOS-Terminal/deepseek-harness-desktop-linux`](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，上游由 [macOS-Terminal](https://github.com/macOS-Terminal) 维护；本仓库由 [@byqianye](https://github.com/byqianye) 维护。此项目保留上游 Git 历史，并在其 Linux 移植工具链上维护 DSH Desktop 修复；它不是 DeepSeek 官方 Linux 发行版。
+本轮 **0.3.0-rc.1** 状态（截至 2026-12-14）：Linux x86_64 `--rebuild --build-only` 构建完成，资源清单 **34,596 项**生成与复核通过；严格锚点适配器重放 O3 `hide-model-scaffold-tags`，O4 补丁也通过重放。对构建树副本执行的隔离启动冒烟返回 HTTP 200（50,365 字节）；本轮回归现为 **92 项通过**，并覆盖 prerelease 数字标识符的 SemVer 顺序。**本轮未安装、未切换 `current`，也未做桌面 GUI/账号人工验收**；`current` 仍指向 `0.2.2-rc.5-official.rebuild-20261208`。因此这证明了构建树可启动并提供页面，不代表真实账号、模型请求、用户插件或桌面交互已验收。下方 2026-12-08 表格是 **0.2.2-rc.5 的历史验证快照**。
 
-针对 DSH Desktop `0.2.2-rc.5`，本分支加入可取消的托盘重启、无托盘关闭清理、固定事件码诊断、Linux 资源清单，以及更新/打包前的补丁锚点和清单门禁。修复同步到 `portable-tauri-app-install` skill 的 `port-macos-to-linux` 模块。操作步骤见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)。
+历史验证快照：**2026-12-08，Asia/Shanghai**；当时产品版本为 **0.2.2-rc.5**。
 
-本次已验证：工具链 66 项回归、rc.5 x86_64 应用树构建、32,283 个 Linux 资源清单条目、隔离 HTTP 200、Wayland 真实主界面及四种官方模式菜单。发行格式打包、arm64 和真实账号联调未验证。输入摘要与验证边界见 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
-
-## 快速开始（只装到本机，不产安装包）
-
-```bash
-./upgrade-dsh.sh --check     # 应用版本 + 移植工具链上游更新状态
-./upgrade-dsh.sh             # 取 dmg → 重打包 → 打补丁 → 隔离冒烟 → 切 current
-./upgrade-dsh.sh --rebuild --build-only # 同版本重建，只生成并校验应用树
-```
-
-升级细节与「工具链跟上游合并」规则见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)；
-从零手工重建见 [`docs/AGENT_PROMPT_REBUILD.md`](docs/AGENT_PROMPT_REBUILD.md)。
-
----
-
-## 目录结构
-
-```
-dsh-desktop-linux-source/
-├── patches/                     逆向/适配补丁（按顺序执行）
-│   ├── patch-main.py            平台准入、resources 根、打包态判定、托盘（含重启项）、窗口控制 IPC
-│   ├── patch-titlebar.py        隐藏原生标题栏（历史版本，被 patch-mac-chrome 取代）
-│   ├── patch-fingerprint.py     放宽 node-addon-require-builtin 的 V8 指纹白名单
-│   ├── patch-mac-chrome.py      macOS 风格窗口装饰（左置交通灯 + 侧栏毛玻璃）
-│   └── upgrade-mac-chrome.py    对已打过旧版 chrome 的树做增量升级（幂等补充）
-├── image-worker-src/            Sharp/libvips 进程隔离方案
-│   ├── client.cjs               Sharp API 兼容层（跑在 Electron 内，只转发）
-│   ├── worker.cjs               真正执行 libvips 的独立 Node 进程
-│   └── verify-image-worker.cjs  隔离效果自检脚本
-├── netlink-guard/               Chromium netlink 收包失败退避守卫
-├── icons/                       桌面项与 16→512 全套 hicolor 图标
-├── upgrade-dsh.sh               ★ 一条命令装机：取 dmg → 重打包 → 补丁 → 冒烟 → 切 current
-├── swap-native-linux.sh         原生包替换（删 darwin、装 linux，含 sandbox-acl 版本对齐）
-├── build-packages.sh            打全部格式（deb×2 / pkg / rpm / AppImage）
-├── build-linux-ready-archive.sh 打可移植 tar.xz
-├── trim-app-tree.sh             裁剪应用树（去 lproj、无用 runtime）
-├── install-image-worker.sh      把 Sharp 替身包装入某个应用树
-├── verify-launch-x64.sh         四种格式逐个解包并实测启动
-├── refresh-desktop-entry.sh     桌面项/启动器注释里的版本号刷成 current（升级第 8b 步）
-├── scripts/extract-asar.py      app.asar → resources/app 目录
-├── scripts/smoke-tree.py        独立 HOME/profile 启动与 HTTP cookie 冒烟
-├── tests/                       补丁脚本单元测试（python3 -m unittest discover -s tests -p 'test_*.py'）
-├── docs/
-│   ├── UPGRADE-FLOW.md          ★ 升级流程 + 「工具链跟上游」的合并规则
-│   ├── ARTIFACTS.md             产物说明：安装方式、依赖策略、验证记录
-│   ├── CHANGELOG.md             完整变更日志（含各修复的根因）
-│   ├── AGENT_PROMPT*.md         交给其它 agent 的重建提示词
-│   └── SHA256SUMS.txt           最近一轮 8 个产物的校验和
-└── README.md                    本文件
-```
-
----
-
-## 一、准备：需要自行获取的东西
-
-源码包**不含**任何二进制载荷（体积与授权原因），需按下表准备。
-
-### 1. 官方安装包
-
-从 DeepSeek 官方下载 macOS 版 dmg，放到 `others/`：
-
-```
-dsh-desktop-linux/
-└── others/
-    └── dsh-latest-macos-arm64.dmg
-```
-
-> 只提供 macOS 包也能做出 Linux 版：应用层 JS 与架构无关，
-> 平台相关的只是原生模块（脚本会替换）。
-
-### 2. Electron 运行时（内置版用）
-
-到 npmmirror 或 GitHub Releases 取 **Electron 44.7.0**（与上游 0.2.2-rc.1 内置版本一致）：
-
-```
-dl/electron-44.7.0-linux-x64.zip
-dl/electron-44.7.0-linux-arm64.zip
-```
-
-> 必须 ≥ 44.4.5：Electron 44.0.0 有 Linux 托盘回归缺陷。
-> 若用发行版自带的 Electron，则只需系统已安装（见下文「system 变体」）。
-
-### 3. Node 与 Python 运行时载荷
-
-```
-dl/node-v24.21.0-linux-x64.tar.xz      dl/node-v24.21.0-linux-arm64.tar.xz
-dl/python-3.12.14-x64.tar.gz           dl/python-3.12.14-arm64.tar.gz
-```
-
-> 上游 0.2.2-rc.1 仍内置 Node 24.21.0（自带 npm 11.19.0，裁剪时移除，仅保留上游自带的 pnpm 11.28.5）与 Python 3.12.14。
-
-Python 必须是 **python-build-standalone 的 `install_only_stripped`** 变体。
-⚠️ 不要用普通版再手工 `strip`：其段布局非标准，`strip`/`objcopy` 会破坏版本符号，
-导致运行期 `symbol lookup error`。
-
-### 4. Linux 原生模块（各架构一套）
-
-从 npm registry 取对应平台的 tgz：
-
-| 包 | 用途 |
+| 项目 | 结果 |
 |---|---|
-| `@img/sharp-linux-{x64,arm64}@0.35.5` + `@img/sharp-libvips-linux-*@1.3.4` | 图片处理 |
-| `@koromix/koffi-linux-*@3.1.1` | FFI |
-| `sherpa-onnx-linux-*@1.13.8` | 语音识别 |
-| `node-addon-require-builtin-linux-*-gnu@0.1.9` | 内建模块桥接 |
-| `@vscode/ripgrep-linux-*@1.18.0` | 搜索 |
-| `@deepseek-ai/node-addon-system-linux-*@0.1.2` | landlock 沙箱 |
-| `node-pty@1.2.0-beta.15`（取其中 `prebuilds/linux-*`） | 终端 |
-| `@deepseek-ai/libreoffice-kit-wasm@0.1.5` | Office 引擎（Linux 走 WASM 回退） |
-| `@deepseek-ai/dsh-sandbox-windows-acl@0.2.2-rc.1` | 跟随 `dsh-sandbox-local` 版本（顶层静态 import，不可裁剪） |
+| Linux 应用树 | x86_64 构建完成；Electron 44.7.0、Node 24.21.0、Python 3.12.14 |
+| 回归测试 | `python3 -m unittest discover -s tests -p 'test_*.py'`，66 项通过 |
+| Linux 资源清单 | 32,283 项生成并复核；应用内 ELF 为 x86-64 |
+| 图片处理 | JPEG、PNG、WebP、GIF、大图、坏数据和 24 源并发检查通过 |
+| 桌面启动 | Wayland 主窗口及标准、PTC、极简、创造四种模式菜单显示正常 |
+| 隔离 HTTP 冒烟 | 带 cookie 完成 token 跳转后返回 HTTP 200，页面 41,916 字节 |
+| 安装切换 | 新版本目录通过清单复核后原子切换 `current`；旧版本目录保留 |
+| rc.5 发行包 | 本快照未构建或验证 AppImage、deb、rpm、pacman 包 |
+| 其他未验证项 | arm64、真实账号/模型请求、第三方插件联调、托盘菜单人工操作、长时间稳定性 |
 
-### 5. 打包工具
+上述测试不代表真实账号、模型、插件或所有桌面环境均已验证。复现步骤、输入摘要和证据边界见 [验证记录](docs/VALIDATION.md)。
 
-- `mksquashfs`（squashfs-tools，AppImage 用）
-- AppImage type2 runtime：`runtime-x86_64`、`runtime-aarch64`
-- `rpmbuild`、`bsdtar`、`fakeroot`、`ar`、`zstd`、`xz`
-- C 编译器：x64 用 `cc`；x86_64 主机交叉构建 arm64 用 `aarch64-linux-gnu-gcc`
-  （也可用 `CC_X64` / `CC_ARM64` 指定）
+## 项目包含什么
 
-放到 `tools/`：
+- `upgrade-dsh.sh`：获取官方滚动 DMG、组装应用树、应用补丁、执行隔离冒烟，并可安装到 `~/Applications/DSH Desktop/`。
+- `patches/`、`diagnostics-src/`：Linux 平台适配、窗口与托盘生命周期、脱敏诊断等补丁。补丁锚点与预期命中数会校验；上游结构变化时构建会停止。
+- `swap-native-linux.sh`、`install-image-worker.sh`：替换平台原生包，并把 Sharp/libvips 放进独立 Node worker，避免 Electron 主进程加载 libvips。
+- `scripts/runtime-manifest.py`：生成并检查 Linux 资源树清单，核对路径、链接和原生二进制架构。
+- `docs/` 与 `tests/`：升级说明、验证记录、重建指南、历史变更和自动化回归。
 
-```
-tools/usr/bin/mksquashfs
-tools/runtime-x86_64
-tools/runtime-aarch64
-```
+## 升级现有用户安装
 
----
+以下自动安装流程面向已有 `~/Applications/DSH Desktop/current` 的 x86_64 主机。首次运行需要已安装版本中的 `resources/runtime/primary-runtime`，以及仓库缓存的 Electron 和 Linux 原生包；没有这些输入时，脚本会报错退出。
 
-## 二、生成应用树
-
-以下命令都在项目根目录（含 `dl/`、`others/`、`tools/` 的那一层）执行。
-
-### 1. 解出 dmg 里的应用载荷
+在仓库根目录运行：
 
 ```bash
-mkdir -p app-new
-7z x -oothers/dmg others/dsh-latest-macos-arm64.dmg
-# 用随包提供的 asar 提取逻辑展开 app.asar（见下方说明）
+./upgrade-dsh.sh --check
+./upgrade-dsh.sh
 ```
 
-`app.asar` 是 Electron 归档：文件头 16 字节中，`[12:16]` 是 JSON 头长度，
-`data_start = 8 + uint32([4:8])`，各文件按 `offset/size` 切片；
-`unpacked: true` 的条目要从 `app.asar.unpacked/` 取。
+默认流程从官方滚动地址获取 macOS arm64 DMG，版本未变化时跳过普通升级；随后解包 `app.asar`、替换原生模块、复用现有 runtime、重放补丁和本地覆盖、运行图片与隔离启动检查，最后复制到版本目录并切换 `current`。下载地址和细节见 [升级流程](docs/UPGRADE-FLOW.md)。
 
-### 2. 铺 Electron 骨架（每架构一次）
+常用选项：
 
-```bash
-cd out-x64
-unzip -oq ../dl/electron-44.7.0-linux-x64.zip
-mv electron deepseek-harness
-rm -f resources/default_app.asar
-```
-
-### 3. 替换原生模块 + 装配运行时载荷
-
-把 `app-new` 复制到 `resources/app`，然后：
-
-- 删除所有 `*-darwin-*` / `*-win32-*` 原生包，换成对应的 `*-linux-*`；
-- `resources/runtime/` 下放置 `bin/node`、`pnpm/`、`cli/`、`office-skills/`；
-- `resources/runtime/primary-runtime/dependencies/{node,python}` 放入运行时载荷；
-- Python 站点包用交叉安装：
-
-```bash
-pip install --target <site-packages> \
-  --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 \
-  --python-version 3.12 --implementation cp --only-binary=:all: \
-  numpy==2.3.5 pandas==3.0.1 Pillow==12.3.0 lxml==6.1.3 \
-  python-docx==1.2.0 python-pptx==1.0.2 openpyxl==3.1.5 XlsxWriter==3.2.9 \
-  python-dateutil==2.9.0.post0 six==1.17.0 tzdata==2025.2 \
-  typing_extensions==4.16.0 et_xmlfile==2.0.0
-```
-
-- 修正 `runtime/primary-runtime/runtime.json` 里的 `platform`/`arch`。
-
-### 4. 打补丁
-
-```bash
-python3 patches/patch-main.py       out-x64/resources/app/lib/main.js
-python3 patches/patch-titlebar.py   out-x64/resources/app/lib/main.js
-python3 patches/patch-mac-chrome.py out-x64/resources/app
-python3 patches/patch-fingerprint.py \
-  out-x64/resources/app/dsh/node_modules/node-addon-require-builtin-linux-x64-gnu/prebuilt/linux-x64-gnu-napi-v9.node
-```
-
-逐项说明：
-
-| 补丁 | 作用 | 不改会怎样 |
-|---|---|---|
-| `patch-main.py` | 平台准入放行 linux；`DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED`；托盘放行并改用 PNG；托盘加「重启」项（`app.relaunch()`）；无托盘时关窗退出 | 启动即抛 `unsupported platform`；托盘只有打开/退出，改完插件只能手动退出再开 |
-| `patch-titlebar.py` | 隐藏系统原生标题栏（为 `patch-mac-chrome.py` 提供锚点） | 顶部出现系统原生标题栏 |
-| `patch-mac-chrome.py` | 复用应用自带的 `data-windows-titlebar` 模式获得顶部预留带与拖拽区，绘制左上交通灯，侧栏毛玻璃（串联 KDE/全屏/Wayland 标识补丁） | 顶部有原生标题栏、按钮在右侧 |
-| `patch-fingerprint.py` | 按 ELF 符号定位 `Matches` 函数并放宽 V8 指纹匹配（x64 `0x1808f`、arm64 `0x1e1e4`） | 非白名单指纹的 Electron 启动失败 |
-| `upgrade-mac-chrome.py` | 旧版 chrome 的增量修复 | 仅在树已打过旧版 chrome 时需要 |
-
-### 5. 装 Sharp 进程隔离
-
-```bash
-./install-image-worker.sh out-x64 x64
-```
-
-这一步会：
-
-- 把真正的 `sharp` 移入 `node_modules/.sharp-native-backup/`；
-- 在 `resources/image-worker/` 下建立私有依赖闭包（standalone Node 读不了 asar）；
-- 安装替身包，使 `require("sharp")` 走到 out-of-process worker；
-- worker 按内容 digest 去重句柄、按空闲时间回收，客户端在 terminal 调用期间
-  pin 住源。多图并发不会再把在途源挤掉（旧版症状是偶发
-  `Unsupported or malformed image data.`）。
-
-脚本可重复执行：第二次安装会从 `.sharp-native-backup/sharp` 取原生包，不会把
-facade 复制进 worker 闭包；装完末尾会用自带 Node 跑一次 PNG 编解码自检。
-
-⚠️ 打包前**务必删除** `node_modules/.sharp-native-backup/`，否则会白占体积。
-`build-packages.sh` 会强制重复执行该安装并删除备份；`tests/test-image-worker.sh`
-会连续安装两轮，验证 facade、worker 载荷、大图、动画、并发和异常图片。
-
-### 6. 安装 netlink 收包失败退避守卫
-
-```bash
-./scripts/install-netlink-guard.sh out-x64 x64
-# arm64 交叉构建默认使用 aarch64-linux-gnu-gcc
-./scripts/install-netlink-guard.sh out-arm64 arm64
-```
-
-Chromium 在 netlink `recv()` 权限失败后保留 watcher，会无退避重试并刷爆 syslog。
-守卫仅对 `AF_NETLINK` 的 `EACCES` / `EPERM` / `ENOBUFS` 施加 1–60 秒指数退避，
-不影响普通 socket，也不屏蔽其他错误日志。详见 `docs/NETLINK-GUARD.md`。
-`assemble-tree.sh` 与 `build-packages.sh` 会自动执行本步骤。
-
-### 7. 自检
-
-```bash
-# 图片链路与隔离（需图形环境或 xvfb）
-DSH_DESKTOP_RESOURCES_DIR=$PWD/out-x64/resources \
-  ELECTRON_RUN_AS_NODE=1 ./out-x64/deepseek-harness image-worker-src/verify-image-worker.cjs
-
-# 启动冒烟
-HOME=/tmp/t DSH_HOME=/tmp/t/.dsh xvfb-run -a ./out-x64/deepseek-harness --ozone-platform=x11 --disable-gpu
-# 看到 "dsh web: http://127.0.0.1:19387/" 即成功
-```
-
-### 8. arm64 同理
-
-把上面的 `x64` 换成 `arm64`（原生模块、Electron、Node、Python 载荷都要换对应架构）。
-
----
-
-## 三、打包
-
-```bash
-./build-packages.sh x64
-./build-packages.sh arm64
-```
-
-产物落在 `dist/`：
-
-| 文件 | 说明 |
+| 命令 | 行为 |
 |---|---|
-| `DeepSeek-Harness-0.2.2-rc.1-{x86_64,aarch64}.AppImage` | 内置 Electron，免安装 |
-| `deepseek-harness_0.2.2-rc.1_{amd64,arm64}.bundled.deb` | 内置 Electron |
-| `deepseek-harness-desktop-0.2.2_rc.1-1-{x86_64,aarch64}.pkg.tar.zst` | Arch，**依赖系统 `electron`**（不内置） |
-| `deepseek-harness-0.2.2-0.rc1.{x86_64,aarch64}.rpm` | Fedora/openSUSE，内置 Electron |
+| `./upgrade-dsh.sh --check` | 检查应用版本与工具链上游状态，不构建、不安装。没有可用 DMG 缓存时，检查过程可能先下载 DMG。退出码 `2` 表示无需升级。 |
+| `./upgrade-dsh.sh --dmg /path/to/file.dmg` | 使用指定 DMG。 |
+| `./upgrade-dsh.sh --rebuild` | 即使产品版本相同也重新构建，适用于补丁或输入载荷变化。 |
+| `./upgrade-dsh.sh --keep` | 完成构建和安装目录复制，但不切换 `current`。 |
+| `./upgrade-dsh.sh --rebuild --build-only` | 重建并校验应用树；不启动应用、不复制安装、不切换指针，也不刷新桌面项。输出在 `out-<版本>/`。 |
 
-> 只发布 `bundled.deb`。不再提供 `system.deb`：Debian/Ubuntu 没有官方 electron 包，
-> 该变体在目标系统上无法直接安装。
->
-> `.pkg.tar.zst` 是**唯一依赖系统 Electron** 的格式（Arch 的 `electron` 元包可靠），
-> 其余三种（AppImage / deb / rpm）都内置 Electron。实测确认：deb 与 rpm 内含
-> `usr/lib/deepseek-harness/deepseek-harness` 二进制，pkg.tar.zst 不含。
+成功退出码为 `0`，失败为 `1`；`--check` 或普通升级发现无需变更时为 `2`。进入 DMG 解包阶段时，脚本会删除并重建 `work/dmg/`；进入应用树构建阶段（新版本升级或显式 `--rebuild`，可与 `--keep` / `--build-only` 组合）还会删除并重建 `out-<版本>/`。`--check` 若需要解包 DMG 确认版本，也会重建 `work/dmg/`，但不会重建输出树。不要在这两个工作目录保存需要保留的自有文件。
 
-### 压缩设置
+### 运行前提
 
-四种格式**全部使用 zstd**，由 `build-packages.sh` 顶部常量统一控制：
+升级脚本当前针对 **Linux x86_64**。运行前确认：
 
-```bash
-ZSTD_LEVEL=19                  # 与 xz -9e 体积接近，解压快 3-5 倍
-ZSTD_OPTS="-19 -T0 --long=27"  # --long 提升大载荷压缩率
-```
+1. `~/Applications/DSH Desktop/current/resources/runtime/primary-runtime` 存在；当前 Linux runtime 的 Python 与 pnpm 版本须和目标 DMG 声明一致。升级会从 DMG 复制匹配的 pypdf，并用 Linux Node archive 更新 Node。
+2. 与目标 DMG 元数据相匹配的 `dl/electron-<版本>-linux-x64.zip`、`dl/node-v<版本>-linux-x64.tar.xz` 和 `dl/linux-x64/` 原生包缓存已准备好。
+3. 脚本会逐项校验 Electron 与 Node 版本、原生包名称/版本范围和 `node-pty` Linux 预构建文件；缓存不匹配会停止，而不是只按文件数量放行。
+4. `bash`、Python **3.12 或更新版本**、`7z`、`unzip`、`curl`、`git`、`node` 和系统基础命令可用。首次下载 DMG 需要网络连接。
 
-| 格式 | 实现 |
-|---|---|
-| `.deb` | `data.tar.zst` + `control.tar.zst`（`ar` 归档） |
-| `.rpm` | `_binary_payload w19.zstdio` |
-| `.pkg.tar.zst` | `tar \| zstd $ZSTD_OPTS` |
-| `.AppImage` | `mksquashfs -comp zstd -Xcompression-level 19 -Xdict-size 100% -b 1M` |
+`upgrade-dsh.sh` 不负责从空机器引导 `primary-runtime`。rc.5 的自动流程以已有安装为 runtime 来源；本快照没有验证从零安装或任何 rc.5 发行包。重建指南记录完整输入和手工构建步骤，但其历史版本号或产物清单不应视为 rc.5 发布证明。
 
-**最低系统要求**（详见 `docs/ARTIFACTS.md` 的「系统要求」）：
+## 安装、切换与回滚
 
-| 格式 | 要求 |
-|---|---|
-| deb | Ubuntu **21.04+**（dpkg 1.20.9ubuntu1+，Ubuntu 自带 backport）；Debian **12+**（dpkg 1.21.18+）。**Debian 11 及更早不支持** |
-| rpm | `rpm >= 4.14`（Fedora 31+ / openSUSE Leap 15.3+） |
-| pkg.tar.zst | pacman 5.x+（当前所有 Arch 系均满足） |
-| AppImage | squashfs-tools 4.4+ / 主流内核 |
+普通升级先完成隔离冒烟，再将树复制到 `~/Applications/DSH Desktop/<版本>-official/`。同版本目标已存在时，新副本会写入 `*.rebuild-*` 目录。安装副本通过资源清单检查后，脚本以临时符号链接加 `mv -Tf` 原子替换 `current`。旧版本目录不会自动删除。
 
-> ⚠️ Ubuntu 与 Debian 的 zstd 支持**不同步**：上游 Debian 在 dpkg 1.21.18 才加入，
-> 而 Ubuntu 从 21.04 起就有自己的 patch（`1.20.9ubuntu1`），并在 `1.21.1ubuntu1`
-> 把默认压缩改成 zstd。所以判断能否安装要看**发行版**，不能只看 dpkg 版本号。
+升级改变 `current` 只影响之后启动的进程；已运行的 DSH 和 Host 进程仍使用原来的安装目录。正常退出旧进程，再从桌面入口或 `~/Applications/DSH Desktop/current/deepseek-harness` 启动，才会加载新版本。
 
-脚本要点：
-
-- **在 tmpfs 上暂存**并按文件内容（ELF / `#!` / `.so` / `.node`）恢复可执行位
-  —— 若工作区在 NTFS/exFAT 上，`chmod` 无效且一切显示 0777；
-- 归档属主统一 `root:root`；rpm 用 `%defattr(-,root,root,-)` 保留归一化权限；
-- 禁止 rpmbuild strip 厂商预编译二进制；
-- `chrome-sandbox` 的 setuid 由各包脚本设置（deb `postinst` / rpm `%attr(4755)` / pacman `.INSTALL`）。
-
-### aarch64 交叉打包注意
-
-- 用 `--platform manylinux_2_28_aarch64` 安装 Python 包（`manylinux2014` 标签已过时）；
-- x86_64 主机上 rpmbuild 默认拒绝 aarch64 目标，需补 `buildarch_compat`：
-  ```
-  buildarch_compat: x86_64: aarch64 noarch
-  arch_compat: x86_64: aarch64
-  ```
-
----
-
-## 四、验证
+回滚时使用升级脚本打印的旧链接目标；或先用 `readlink` 查明保留目录名，再执行：
 
 ```bash
-./tests/test-image-worker.sh  # Sharp 隔离幂等安装与完整图片回归
-./tests/test-netlink-guard.sh  # seccomp 模拟 EACCES，验证 1/2/4/8/8ms 退避
-./verify-launch-x64.sh          # 四种格式逐个解包并实际启动
-cd dist && sha256sum -c SHA256SUMS.txt
+APPS="$HOME/Applications/DSH Desktop"
+OLD_LINK='把这里替换为升级前 current 指向的目录名'
+cd "$APPS"
+ln -s "$OLD_LINK" "current.rollback.$$" && mv -Tf "current.rollback.$$" current
 ```
 
-arm64 可用 qemu 验证载荷：
+随后正常退出仍运行的实例，并从 `current` 重新启动。不要删除旧版本目录；回滚只切换指针，不会回退 DSH 用户数据或 profile。
+
+## 验证与手工复验
+
+在仓库根目录可运行：
 
 ```bash
-qemu-aarch64-static -L <sysroot> out-arm64/resources/runtime/.../node -e "console.log(process.arch)"
+python3 -m unittest discover -s tests -p 'test_*.py'
+bash -n upgrade-dsh.sh build-packages.sh scripts/apply-patches.sh scripts/apply-desktop-repairs.sh
+./upgrade-dsh.sh --rebuild --build-only
+TARGET=out-0.3.0-rc.1
+python3 scripts/runtime-manifest.py "$TARGET/resources" --arch x64 --check
+python3 scripts/smoke-tree.py "$TARGET" --work work
 ```
 
----
+`--build-only` 不会启动或安装。清单复核和隔离冒烟应针对同一构建产物执行。
 
-## 五、这套移植在改什么（原理速览）
+`smoke-tree.py` 用隔离的 HOME、DSH_HOME 和 userData 检查本地 HTTP 页面就绪；它不验证真实账号、模型请求或用户插件。桌面人工复验建议：退出旧实例并从新 `current` 启动，检查工作区和历史会话；新建会话发送文字与图片；在有运行任务时点击托盘“重启”并取消，确认任务继续；再正常退出并确认 Host 子进程结束。
 
-官方只发布 macOS/Windows 包，Linux 分支在代码里是空实现。移植 = **补上那些空分支**：
+## 已知边界
 
-1. **平台准入**：`main.js` 的白名单只有 `win32`/`darwin` → 加入 `linux`。
-2. **原生模块**：把 darwin/win32 预编译产物换成 linux 产物（应用层 JS 通用）。
-3. **运行时**：Node/Python 换成 Linux 构建，`runtime.json` 平台字段改掉。
-4. **resources 根**：原实现依赖 `process.resourcesPath`，系统 Electron 下会指错 →
-   增加 `DSH_DESKTOP_RESOURCES_DIR`。
-5. **打包态**：系统 Electron 加载 app 目录时 `app.isPackaged` 为 false →
-   增加 `DSH_DESKTOP_FORCE_PACKAGED=1`。
-6. **V8 指纹**：原生插件只认 43.0.0/44.0.0/45.0.0-alpha.6 →
-   放宽匹配函数（不降级 Electron）。
-7. **Sharp 崩溃**：libvips 在 Electron 内段错误且 JS 无法捕获 →
-   改成独立 Node 进程隔离。
-8. **窗口装饰**：复用应用自身的 `data-windows-titlebar` 模式 +
-   复刻它自己的 darwin 材质配方，得到左置交通灯与侧栏毛玻璃。
+- 官方滚动载荷是 macOS arm64 DMG；本仓库提供社区 Linux 移植，不代表官方 Linux 支持或官方更新源。
+- 当前自动安装脚本只支持 x86_64。虽然仓库含有打包与多架构脚本，rc.5 的 arm64 与发行包尚无本轮验证证据。
+- 现有 `docs/ARTIFACTS.md` 和 `docs/README-安装说明.md` 记录的是旧 rc.3 包清单；不要用它们判断 rc.5 产物是否存在或可用。
+- 上游重构可能改变补丁锚点。出现未命中或清单错误时应停止，先适配补丁并重新运行测试，不要跳过门禁。
+- 本仓库不携带官方 DMG、Linux 原生包或完整发行产物；缓存与输出目录由操作者准备和管理。
+- 产品、上游代码和第三方依赖保留各自来源与许可声明；本项目不代表 DeepSeek。
 
-详细根因与验证记录见 `docs/CHANGELOG.md`。
+## 文档导航
 
----
+- [升级流程与上游同步规则](docs/UPGRADE-FLOW.md)
+- [0.3.0-rc.1 验证记录与历史边界](docs/VALIDATION.md)
+- [从零准备构建输入与重建](docs/AGENT_PROMPT_REBUILD.md)
+- [历史变更记录](docs/CHANGELOG.md)
+- `docs/ARTIFACTS.md`：旧 rc.3 包清单，仅供历史参考。
 
-## 六、常见坑
-
-| 现象 | 原因与处理 |
-|---|---|
-| `desktop policy: unsupported platform` | `patch-main.py` 没打 |
-| `unsupported Electron runtime fingerprint` | `patch-fingerprint.py` 没打 |
-| 启动即 `EADDRINUSE 127.0.0.1:19387` | 已有一个实例在跑（应用固定用这个端口），先关掉 |
-| 图片一发就整个应用崩 | Sharp 替身包没装好：检查 `resources/image-worker/` 是否完整，以及 `sharp` 是否带 `Out-of-process Sharp facade` 标记（原生包与 facade 入口路径相同，不能只看路径） |
-| 图片一多就报 `Unsupported or malformed image data.` | image-worker 是旧版句柄缓存（无 pin/去重）。重跑 `install-image-worker.sh`，再跑 `verify-image-worker.cjs`，确认输出 `facade 已包含句柄租约修复 (dsh-image-worker/2)` |
-| syslog 反复出现 `Failed to recv from netlink socket` | Chromium 收包失败后无退避重试；确认 `resources/netlink-guard/` 存在并从标准启动器启动。紧急诊断可用 `DSH_NETLINK_GUARD=0`，日常不要关闭 |
-| 侧栏折叠后无法展开 / 侧栏右缘缺口 / 文字发灰 | 均因 `backdrop-filter` 放在侧栏元素上（旧版缺陷）。现由独立层 `#dsh-mac-vibrancy` 承担模糊，且插在 `#root` 之前 + `z-index:-1` |
-| 内容区左上角露白、全屏布局不对 | 应用给 `_centerCol` 的 16px 圆角 + 缺全屏规则；已置零圆角并对齐 macOS 全屏（隐藏交通灯、折叠键靠左） |
-| 真全屏（niri 等平铺合成器）不隐藏交通灯 | 上游把 Linux 排除在事件注册与 preload 监听之外，且平铺合成器不报告全屏；已补视口自检 |
-| 侧栏底部有实心暗条 | 应用的列表淡出层渐变到不透明的 `--dsw-specific-sidebar-fill`；已改用半透明 tint 变量 |
-| 登录页文字全消失 | `preload-welcome.cjs` 重复声明 `VIBRANCY_ID` 导致 preload 语法错误 |
-| 系统 Electron 下白屏 | 缺 `DSH_DESKTOP_RESOURCES_DIR` / `DSH_DESKTOP_FORCE_PACKAGED` |
-| 打包后二进制没有执行权限 | 工作区在 NTFS；`build-packages.sh` 的 `normalize_modes` 必须保留 |
-| Python 报 `symbol lookup error` | 用了被 `strip` 过的 python-build-standalone，改用 `install_only_stripped` |
-| `dpkg -i` 报 control 文件格式错误 | 生成 control 时可选字段展开成了空行（空行=段落分隔符）；已改为整行省略。见 CHANGELOG 的 issue #1 条目 |
-
----
-
-## 七、来源与许可
-
-- 上游 GitHub 仓库当前未声明项目许可证（GitHub API 返回 `license: null`，根目录也没有 `LICENSE` 或 `COPYING` 文件）。本 fork 未新增或替代许可证。
-- DSH Desktop、依赖项和打包资源仍保留其原始来源及文件内声明；本仓库不代表上游或 DeepSeek。
-- 官方无 Linux 更新源，产物已移除 `app-update.yml`，升级需重新打包。
+本仓库未添加或替代上游及依赖项目的许可证声明。分发前应分别核对各组成部分的许可与来源。

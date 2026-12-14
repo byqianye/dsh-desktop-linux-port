@@ -72,6 +72,41 @@ class UpgradeFlowTests(unittest.TestCase):
                 self.assertEqual((apps / 'current').resolve(), expected)
                 self.assertEqual(list(apps.glob('current.new.*')), [])
 
+    def test_electron_version_is_payload_driven(self):
+        source = SCRIPT.read_text()
+        self.assertFalse('electron-44.7.0-linux-x64.zip' in source,
+                         'Electron ZIP path remains pinned to 44.7.0')
+        self.assertTrue('runtime-inputs.py' in source,
+                        'build must use runtime-inputs.py')
+
+    def test_primary_runtime_is_reconciled_with_release_payload(self):
+        source = SCRIPT.read_text()
+        self.assertTrue('prepare-runtime' in source,
+                        'build must reconcile the primary runtime')
+        self.assertTrue('pypdf' in source,
+                        'build must account for the new pypdf package')
+
+    def test_native_cache_is_version_checked_before_swap(self):
+        source = SCRIPT.read_text()
+        check = source.find('verify-cache')
+        self.assertTrue(check >= 0, 'build must verify native cache versions')
+        if check >= 0:
+            self.assertLess(check, source.index('swap-native-linux.sh'))
+
+    def test_assemble_tree_uses_release_runtime_versions(self):
+        source = (ROOT / 'scripts/assemble-tree.sh').read_text()
+        self.assertTrue('runtime-inputs.py' in source,
+                        'assemble-tree must use release runtime inputs')
+        self.assertFalse('electron-44.7.0-linux-' in source,
+                         'assemble-tree Electron archive remains pinned')
+        self.assertFalse('node-v24.21.0-linux-' in source,
+                         'assemble-tree Node archive remains pinned')
+
+    def test_build_packages_has_no_stale_electron_fallback(self):
+        source = (ROOT / 'build-packages.sh').read_text()
+        self.assertFalse('ELECTRON_VER=\"44.7.0\"' in source,
+                         'package build silently falls back to Electron 44.7.0')
+
     def test_build_only_stops_after_integrity_checks_before_profile_or_install(self):
         source = SCRIPT.read_text()
         start = source.index('if [ "$BUILD_ONLY" = 1 ]; then')
@@ -80,6 +115,26 @@ class UpgradeFlowTests(unittest.TestCase):
         self.assertLess(source.index('--arch x64 --check || fail'), start)
         self.assertLess(start, source.index('python3 "$B/scripts/smoke-tree.py"'))
         self.assertLess(start, source.index('TARGET="$APPS/'))
+
+    def test_overlay_anchor_drift_blocks_smoke_and_install_but_allows_build_only(self):
+        source = SCRIPT.read_text()
+        start = source.index('if [ "${O3O4_NEEDS_WORK:-0}" = 1 ] && [ "$BUILD_ONLY" = 0 ]; then')
+        end = source.index('fi', start) + 2
+        guard = source[start:end]
+        smoke = source.index('python3 "$B/scripts/smoke-tree.py"')
+        install = source.index('TARGET="$APPS/')
+        self.assertLess(start, smoke)
+        self.assertLess(start, install)
+        self.assertIn('O3/O4 覆盖锚点未适配', guard)
+
+        for build_only, expected in (('0', 1), ('1', 0)):
+            with self.subTest(build_only=build_only):
+                result = subprocess.run(
+                    ['bash', '-c', 'fail(){ exit 1; }; O3O4_NEEDS_WORK=1 '
+                     f'BUILD_ONLY={build_only}; {guard}; exit 0'],
+                    text=True, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, expected)
 
 
 if __name__ == '__main__':

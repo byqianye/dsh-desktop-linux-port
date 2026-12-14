@@ -55,7 +55,7 @@ install_tgz "$DL/sherpa-onnx-linux-$NPM_ARCH.tgz"    "$NM/sherpa-onnx-linux-$NPM
 install_tgz "$DL/ARB-linux-$NPM_ARCH.tgz"            "$NM/node-addon-require-builtin-linux-$NPM_ARCH-gnu"
 install_tgz "$DL/ripgrep-linux-$NPM_ARCH.tgz"        "$NM/@vscode/ripgrep-linux-$NPM_ARCH"
 install_tgz "$DL/nas-linux-$NPM_ARCH.tgz"            "$NM/@deepseek-ai/node-addon-system-linux-$NPM_ARCH"
-install_tgz "$DL/lowasm.tgz"                         "$NM/@deepseek-ai/libreoffice-kit-wasm"
+install_tgz "$DL/libreoffice-kit-linux-$NPM_ARCH-glibc.tgz" "$NM/@deepseek-ai/libreoffice-kit-linux-$NPM_ARCH-glibc"
 
 echo "  · node-pty/prebuilds/$PTY_ARCH"
 tmp="$(mktemp -d)"; tar xzf "$DL/node-pty.tgz" -C "$tmp" "package/prebuilds/$PTY_ARCH"

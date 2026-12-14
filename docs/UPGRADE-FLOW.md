@@ -38,11 +38,15 @@ git fetch upstream
 脚本做八步：取 dmg → 核对原生模块版本 → 展开载荷 → 平台适配 → 打补丁 →
 重放 O3/O4 → 隔离冒烟（独立 HOME/DSH_HOME/userData、带 cookie 跟随重定向的 HTTP 200；图片链路已在 5c 验证）→ 安装并切 current。
 
-`--build-only` 在生命周期、诊断、语法和资源清单校验后退出，启动验证需另行执行：
+`--build-only` 在生命周期、诊断、语法和资源清单校验后退出，不执行启动验证。启动验证通常另行运行 `python3 scripts/smoke-tree.py <产物目录> --work work`，但必须先确认没有未解决的补丁锚点。**构建与清单通过不等于本机覆盖已通过验证**：
 
-```bash
-python3 scripts/smoke-tree.py out-0.2.2-rc.5 --work work
-```
+### 0.3.0-rc.1 本轮状态（截至 2026-12-14）
+
+`--rebuild --build-only` 已生成 `out-0.3.0-rc.1/`，34,596 项 Linux 资源清单生成与复核通过；严格锚点适配器已重放 O3 `hide-model-scaffold-tags`，O4 补丁也通过重放。随后对产物副本执行隔离启动冒烟，HTTP 页面返回 200（50,365 字节）。
+
+本轮**没有安装或切换** `~/Applications/DSH Desktop/current`，也没有完成桌面 GUI、账号、模型请求或用户插件人工验收；`current` 仍指向 `0.2.2-rc.5-official.rebuild-20261208`。隔离冒烟仅证明构建树可启动并提供页面，不能替代上述验收。
+
+若 O3/O4 锚点漂移，`--build-only` 仍可生成供检查的构建树，但普通升级与 `--keep` 都会在启动冒烟、复制或切换前失败关闭；`--keep` 不是跳过安装复制的选项。不要忽略告警或强行应用旧覆盖；保留现有安装与 profile 数据不变。
 
 冒烟仅使用内置默认 profile，不加载用户插件或本机私有 roster 脚本。它检查 HTTP 页面就绪；四模式菜单与账号/插件业务流程需要分别验证。失败会停止安装并保存脱敏日志。
 
@@ -59,13 +63,9 @@ python3 scripts/smoke-tree.py out-0.2.2-rc.5 --work work
 ## 版本与输入复用规则
 
 - 版本号自动取自 dmg 内目录名，再写进 `runtime.json` 的 `desktopVersion`。
-- `dl/linux-x64/` 的原生包只有在上游换了原生模块版本时才需要重取。判断依据：
-  人工比对 dmg 里 darwin 包、缓存 tgz 与已装 Linux 包版本。当前入口打印版本并检查缓存存在性，不自动完成全部版本比较；runtime 复用也须先核对实际解释器与载荷声明。历史情况：
-  - 0.2.1-rc.5 → 0.2.2-rc.1：**全部未变**（sharp 0.35.5 / libvips 1.3.4 /
-    sherpa 1.13.8 / koffi 3.1.1 / ripgrep 1.18.0 / addon-system 0.1.2 /
-    libreoffice 0.1.5），`dl/` 直接复用。
-  - Electron 也是 0.2.1-rc.5 起固定 44.7.0；Node 24.21.0 / Python 3.12.14 未变，
-    所以 `resources/runtime/primary-runtime` 从现有安装复制，省 528 MB 下载。
+- 入口从 DMG 的 `runtime.json` 与 Electron `Info.plist` 读取版本，要求目录版本一致；`runtime-inputs.py verify-cache` 逐项校验 Electron archive、Node archive、9 个 Linux 原生包的名称及版本范围，并确认 `node-pty` 含目标架构预构建文件。缺失、版本不符或载荷结构不符会停止，不以缓存文件数量代替校验。
+- `prepare-runtime` 要求现有 Linux runtime 的 Python 与 pnpm 版本和 DMG 声明一致；Node 从已验证的 Linux archive 更新，pypdf 从 DMG 官方 runtime 复制。对应输入缺失或不一致会失败关闭。
+- 历史记录：0.2.1-rc.5 → 0.2.2-rc.1 时，Electron 44.7.0、Node 24.21.0、Python 3.12.14 及列出的原生包版本未变，因此当时可以复用 `dl/` 缓存。不要把该历史版本表当作当前 DMG 的预期版本。
 - 真要重取原生包时按 `docs/AGENT_PROMPT_REBUILD.md` §3.4 的包名与版本操作。
 
 ## 锚点漂移怎么修

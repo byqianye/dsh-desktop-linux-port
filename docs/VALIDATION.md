@@ -1,4 +1,15 @@
-# rc.5 Linux 应用树验证记录
+# DSH Desktop Linux 验证记录
+
+## 0.3.0-rc.1 本轮记录
+
+验证日期：2026-12-14（Asia/Shanghai）。产品版本号沿用上游。
+
+- `python3 -m unittest discover -s tests -p 'test_*.py' -v`：92 项通过。新增 prerelease 数字标识符回归，确认 `rc.10 > rc.2`，防止缓存兼容范围误判。
+- Linux x86_64 `--rebuild --build-only` 构建与 34,596 项资源清单生成/复核通过；O3 `hide-model-scaffold-tags` 和 O4 补丁重放通过。
+- 构建树副本上的隔离启动冒烟返回 HTTP 200（50,365 字节）。构建、隔离冒烟及其证据边界详见 [升级流程本轮状态](UPGRADE-FLOW.md#030-rc1-本轮状态截至-2026-12-14)。
+- 未安装本轮构建、未切换 `current`；未完成桌面 GUI、真实账号、模型请求或用户插件人工验收。`current` 仍指向 `0.2.2-rc.5-official.rebuild-20261208`。
+
+## 0.2.2-rc.5 历史记录（2026-12-08）
 
 验证日期：2026-12-08（Asia/Shanghai）。未更改产品版本号。
 

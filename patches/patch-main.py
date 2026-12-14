@@ -123,6 +123,63 @@ def apply_tray_restart(src):
     return patched, 'present' if patched == src else 'applied'
 
 
+def apply_linux_platform_support(src):
+    """Add Linux to older payloads; accept only explicit upstream Linux support."""
+    done = []
+    missing = []
+
+    old_policy = 'if (!["win32", "darwin"].includes(process.platform)'
+    new_policy = 'if (!["win32", "darwin", "linux"].includes(process.platform)'
+    policy_hits = src.count(old_policy)
+    if policy_hits == 1:
+        src = src.replace(old_policy, new_policy, 1)
+        done.append('平台准入：允许 linux')
+    elif policy_hits > 1:
+        missing.append(f'平台准入：允许 linux (legacy anchor found {policy_hits} times)')
+    elif 'process.platform !== "win32" && process.platform !== "darwin" && process.platform !== "linux"' in src and 'desktop policy: unsupported platform' in src:
+        done.append('平台准入：允许 linux（上游已支持）')
+    elif new_policy in src:
+        done.append('平台准入：允许 linux（上游已支持）')
+    else:
+        missing.append('平台准入：未找到可验证的 Linux allowlist')
+
+    old_header = 'return { "x-client-platform": platform === "win32" ? "desktop-win" : "desktop-mac" };'
+    new_header = 'return { "x-client-platform": platform === "win32" ? "desktop-win" : platform === "linux" ? "desktop-linux" : "desktop-mac" };'
+    header_hits = src.count(old_header)
+    if header_hits == 1:
+        src = src.replace(old_header, new_header, 1)
+        done.append('平台上报：desktop-linux')
+    elif header_hits > 1:
+        missing.append(f'平台上报：desktop-linux (legacy anchor found {header_hits} times)')
+    else:
+        start = src.find('function desktopClientHeaders(platform) {')
+        end = src.find('\n}', start) if start >= 0 else -1
+        block = src[start:end + 2] if start >= 0 and end >= 0 else ''
+        has_linux_header = ('linux: "desktop-linux"' in block or
+                            'platform === "linux" ? "desktop-linux"' in block)
+        if has_linux_header:
+            done.append('平台上报：desktop-linux（上游已支持）')
+        else:
+            missing.append('平台上报：未找到可验证的 desktop-linux header')
+
+    pv_call_start = src.find('new DesktopPlatformView(')
+    pv_call_end = src.find(');', pv_call_start) if pv_call_start >= 0 else -1
+    pv_call = src[pv_call_start:pv_call_end + 2] if pv_call_start >= 0 and pv_call_end >= 0 else ''
+    pv_old = 'process.platform === "win32" ? "win32" : "darwin"'
+    pv_new = 'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"'
+    pv_current = 'process.platform === "win32" || process.platform === "linux" ? process.platform : "darwin"'
+    if pv_call.count(pv_old) == 1:
+        pv_call = pv_call.replace(pv_old, pv_new, 1)
+        src = src[:pv_call_start] + pv_call + src[pv_call_end + 2:]
+        done.append('PlatformView 平台参数透传')
+    elif pv_current in pv_call:
+        done.append('PlatformView 平台参数透传（上游已支持）')
+    else:
+        missing.append('PlatformView 平台参数透传（未找到可验证的 Linux 参数）')
+
+    return src, done, missing
+
+
 def main() -> int:
     # --tray-restart-only 只打第 9 项，给已装好的树补一条托盘项时用：其余 8 项
     # 在安装树上早就打过了，整套重跑会因为锚点已被改写而报一堆假"未应用"。
@@ -177,39 +234,10 @@ def main() -> int:
         done.append(label)
         return True
 
-    # 1) platform allowlist ---------------------------------------------------
-    sub(
-        'if (!["win32", "darwin"].includes(process.platform)',
-        'if (!["win32", "darwin", "linux"].includes(process.platform)',
-        '平台准入：允许 linux',
-    )
-
-    # 2) client platform header ---------------------------------------------
-    sub(
-        'return { "x-client-platform": platform === "win32" ? "desktop-win" : "desktop-mac" };',
-        'return { "x-client-platform": platform === "win32" ? "desktop-win" : platform === "linux" ? "desktop-linux" : "desktop-mac" };',
-        '平台上报：desktop-linux',
-    )
-
-    # 3) platform view argument ---------------------------------------------
-    # 0.2.2 给 DesktopPlatformView 的构造函数加了第 4 个参数（overlay blocked
-    # 回调），三元后面不再是 `);` 而是 `, (owner) =>`。所以只拿三元本身当锚点：
-    # 它在整个 bundle 里唯一，上游往后增删参数都不影响命中。
-    # 但「唯一」不等于「命中对地方」—— 还要确认它落在 DesktopPlatformView 的
-    # 实参括号内，否则宁可不打并报错，也不要改到别处同名三元上。
-    pv_old = 'process.platform === "win32" ? "win32" : "darwin"'
-    pv_new = 'process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "darwin"'
-    pv_hits = src.count(pv_old)
-    pv_call = src.find('new DesktopPlatformView(')
-    if pv_hits != 1 or pv_call == -1:
-        missing.append(
-            f'PlatformView 平台参数透传 (三元命中 {pv_hits} 处，DesktopPlatformView 调用 {src.count("new DesktopPlatformView(")} 处)'
-        )
-    elif not (pv_call < (pv_at := src.index(pv_old)) < src.find(');', pv_call)):
-        missing.append('PlatformView 平台参数透传 (锚点不在 DesktopPlatformView 实参内)')
-    else:
-        src = src.replace(pv_old, pv_new)
-        done.append('PlatformView 平台参数透传')
+    # 1-3) platform support ---------------------------------------------------
+    src, platform_done, platform_missing = apply_linux_platform_support(src)
+    done.extend(platform_done)
+    missing.extend(platform_missing)
 
     # 4) + 5) helpers --------------------------------------------------------
     anchor = None

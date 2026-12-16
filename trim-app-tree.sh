@@ -49,6 +49,19 @@ echo "== 裁剪运行时冗余 =="
 # npm 与 pnpm 功能重复，应用只调用 pnpm（main.js 中 0 处引用 npm）
 trim "$D/node/lib/node_modules/npm"      "应用使用 pnpm，不引用 npm"
 trim "$D/node/lib/node_modules/corepack" "corepack 仅用于管理包管理器版本"
+# 包目录已裁剪，移除其标准入口；自定义入口保持原样。
+for shim in npm npx corepack; do
+  case "$shim" in
+    npm) target="../lib/node_modules/npm/bin/npm-cli.js" ;;
+    npx) target="../lib/node_modules/npm/bin/npx-cli.js" ;;
+    corepack) target="../lib/node_modules/corepack/dist/corepack.js" ;;
+  esac
+  path="$D/node/bin/$shim"
+  if [ -L "$path" ] && [ "$(readlink "$path")" = "$target" ] && [ ! -e "$path" ]; then
+    rm -- "$path"
+    printf '  - 移除已裁剪包的入口: %s\n' "${path#$APP/}"
+  fi
+done
 
 # man 手册与调试脚本，运行期不读取
 trim "$D/node/share"                     "man/doc 与 gdb/lldb 脚本，运行期不读取"

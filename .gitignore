@@ -23,4 +23,5 @@ Thumbs.db
 /work/
 /out-*/
 /.tmp-*/
+/evidence/
 __pycache__/

@@ -1,10 +1,18 @@
 # DeepSeek Harness — Linux 移植源码包
 
-把官方 **macOS arm64** 安装包（`DeepSeek Harness 0.2.2-rc.1.dmg`）里的应用载荷，
+把官方 **macOS arm64** 安装包里的应用载荷，
 重新打包成 Linux 桌面发行包（AppImage / deb / pacman / rpm，x86_64 + aarch64），
 全部格式统一使用 **zstd** 压缩。
 
 本目录是**可复现的移植工具链**：官方 dmg + 若干公开下载物 → 8 个 Linux 安装包（AppImage / bundled.deb / pkg.tar.zst / rpm × 两架构）。
+
+## 仓库来源与 rc.5 修复
+
+本仓库 fork 自 [`macOS-Terminal/deepseek-harness-desktop-linux`](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，该账号是上游仓库所有者。此项目保留上游 Git 历史，并在其 Linux 移植工具链上维护 DSH Desktop 修复；它不是 DeepSeek 官方 Linux 发行版。
+
+针对 DSH Desktop `0.2.2-rc.5`，本分支加入可取消的托盘重启、无托盘关闭清理、固定事件码诊断、Linux 资源清单，以及更新/打包前的补丁锚点和清单门禁。修复同步到 `portable-tauri-app-install` skill 的 `port-macos-to-linux` 模块。操作步骤见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md)。
+
+已验证：工作树 51 项测试、已安装 skill 资产 25 项测试、rc.5 资源重放 32,351 个清单条目。真实 GUI 操作和完整发行包构建仍待人工验收。
 
 ## 快速开始（只装到本机，不产安装包）
 
@@ -382,8 +390,8 @@ qemu-aarch64-static -L <sysroot> out-arm64/resources/runtime/.../node -e "consol
 
 ---
 
-## 七、许可与声明
+## 七、来源与许可
 
-- 应用本体版权归 **DeepSeek**，本工具链只做重新打包，不修改业务逻辑；
-- 请遵守原应用的许可条款，勿将重打包产物用于商业分发；
+- 上游 GitHub 仓库当前未声明项目许可证（GitHub API 返回 `license: null`，根目录也没有 `LICENSE` 或 `COPYING` 文件）。本 fork 未新增或替代许可证。
+- DSH Desktop、依赖项和打包资源仍保留其原始来源及文件内声明；本仓库不代表上游或 DeepSeek。
 - 官方无 Linux 更新源，产物已移除 `app-update.yml`，升级需重新打包。

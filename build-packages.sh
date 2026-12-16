@@ -52,6 +52,13 @@ rm -rf "$SRC/resources/app/dsh/node_modules/.sharp-native-backup"
 # Chromium 的 netlink 收包失败路径会无退避重试并刷爆 syslog。
 # 每次打包都从当前源码重建守卫，避免旧树里残留与源码不一致的 .so。
 "$B/scripts/install-netlink-guard.sh" "$SRC" "$ARCH"
+MAIN_JS="$SRC/resources/app/lib/main.js"
+python3 "$B/patches/patch-main.py" "$MAIN_JS" --tray-restart-only || { echo "托盘退出/重启补丁漂移" >&2; exit 1; }
+install -m 0644 "$B/diagnostics-src/dsh-diagnostics.cjs" "$SRC/resources/app/lib/dsh-diagnostics.cjs"
+python3 "$B/patches/patch-diagnostics.py" "$MAIN_JS" || exit 1
+python3 "$B/patches/patch-diagnostics.py" "$MAIN_JS" --check || exit 1
+node --check "$MAIN_JS" || exit 1
+manifest() { python3 "$B/scripts/runtime-manifest.py" "$1/resources" --arch "$ARCH" && python3 "$B/scripts/runtime-manifest.py" "$1/resources" --arch "$ARCH" --check; }
 
 # rpm 的 Version/Release 需与上游一致：0.2.1-rc.5 -> Version 0.2.1 / Release 0.rc5
 RPM_VERSION="${VER%%-*}"          # 0.2.1
@@ -229,6 +236,7 @@ build_deb() {
   cp -a "$SRC/." "$D/usr/lib/deepseek-harness/"
   normalize_modes "$D/usr/lib/deepseek-harness"
   trim_tree "$D/usr/lib/deepseek-harness"
+  manifest "$D/usr/lib/deepseek-harness" || { echo "deb Linux资源清单校验失败" >&2; exit 1; }
   cp "$META/bundled-launcher" "$D/usr/bin/deepseek-harness"
   deps="libgtk-3-0, libnotify4, libnss3, libxss1, libxtst6, xdg-utils, libatspi2.0-0, libuuid1, libsecret-1-0, libgbm1, libasound2, libdrm2, libxkbcommon0, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libcups2, libx11-xcb1, libxcb-dri3-0"
   chmod 755 "$D/usr/bin/deepseek-harness"
@@ -291,6 +299,7 @@ build_rpm() {
   cp -a "$SRC" "$top/SOURCES/app"
   normalize_modes "$top/SOURCES/app"
   trim_tree "$top/SOURCES/app"
+  manifest "$top/SOURCES/app" || { echo "rpm Linux资源清单校验失败" >&2; exit 1; }
   cp "$B/icons/deepseek-harness.desktop" "$top/SOURCES/"
   cp "$META/bundled-launcher" "$top/SOURCES/deepseek-harness-launcher"
   cp -a "$META/icons" "$top/SOURCES/icons"
@@ -415,6 +424,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$ELECTRON" --expose-internals "$cli" "$@"
 CLIEOF
     chmod 755 "$CLI"
   fi
+  manifest "$r/usr/lib/deepseek-harness" || { echo "Arch Linux资源清单校验失败" >&2; exit 1; }
   chmod 755 "$r/usr/bin/deepseek-harness"
   cp "$B/icons/deepseek-harness.desktop" "$r/usr/share/applications/"
   for s in 16 24 32 48 64 128 256 512; do
@@ -481,6 +491,7 @@ build_appimage() {
   cp -a "$SRC/." "$A/"
   normalize_modes "$A"
   trim_tree "$A"
+  manifest "$A" || { echo "AppImage Linux资源清单校验失败" >&2; exit 1; }
   mkdir -p "$A/usr/share/applications" "$A/usr/share/icons/hicolor"
   cp "$B/icons/deepseek-harness.desktop" "$A/usr/share/applications/"
   cp "$B/icons/deepseek-harness.desktop" "$A/deepseek-harness.desktop"

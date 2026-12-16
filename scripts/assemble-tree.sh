@@ -21,7 +21,14 @@ if [ -z "$DMG" ]; then
   DMG="$latest/DeepSeek Harness.app/Contents/Resources"
 fi
 [ -f "$DMG/app.asar" ] || { echo "找不到 app.asar: $DMG" >&2; exit 1; }
+RELEASE_INFO="$(python3 "$B/scripts/runtime-inputs.py" inspect-release --resources "$DMG")"
+read -r DESKTOP_VER ELECTRON_VER NODE_VER PYTHON_VER PNPM_VER < <(
+  printf '%s\n' "$RELEASE_INFO" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["desktop"], d["electron"], d["node"], d["python"], d["pnpm"])'
+)
+ELECTRON_ARCHIVE="$B/dl/electron-${ELECTRON_VER}-linux-${ARCH}.zip"
+PYTHON_MINOR="${PYTHON_VER%.*}"
 echo "  源包: $(basename "$(dirname "$(dirname "$(dirname "$DMG")")")")"
+echo "  版本: $DESKTOP_VER / Electron $ELECTRON_VER / Node $NODE_VER / Python $PYTHON_VER / pnpm $PNPM_VER"
 case "$ARCH" in
   x64)   TREE=out-x64;   NODE_ARCH=x64;   PY_ARCH=x64;   PIP_PLAT="--platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64" ;;
   arm64) TREE=out-arm64; NODE_ARCH=arm64; PY_ARCH=arm64; PIP_PLAT="--platform manylinux_2_28_aarch64 --platform manylinux_2_27_aarch64" ;;
@@ -32,7 +39,7 @@ say() { printf '\n== %s ==\n' "$*"; }
 
 say "1/6 铺 Electron 骨架 -> $TREE"
 rm -rf "$OUT"; mkdir -p "$OUT"
-unzip -oq "$B/dl/electron-44.7.0-linux-$NODE_ARCH.zip" -d "$OUT"
+unzip -oq "$ELECTRON_ARCHIVE" -d "$OUT"
 mv "$OUT/electron" "$OUT/deepseek-harness"
 chmod 755 "$OUT/deepseek-harness"
 rm -f "$OUT/resources/default_app.asar"
@@ -50,6 +57,8 @@ find "$OUT/resources/app" -name '*:com.apple.*' -delete 2>/dev/null || true
 cp "$B/icons/32x32/deepseek-harness.png" "$OUT/resources/tray.png"
 [ -s "$OUT/resources/tray.png" ] || { echo "托盘图标生成失败" >&2; exit 1; }
 echo "  app 文件数: $(find "$OUT/resources/app" -type f | wc -l)"
+python3 "$B/scripts/runtime-inputs.py" verify-cache \
+  --resources "$DMG" --app-tree "$OUT/resources/app" --cache-dir "$B/dl" --arch "$ARCH"
 
 say "3/6 装配 runtime 载荷"
 RT="$OUT/resources/runtime"
@@ -65,35 +74,27 @@ mkdir -p "$RT/primary-runtime"
 cp -a "$DMG/runtime/primary-runtime/runtime.json" "$RT/primary-runtime/"
 DEPS="$RT/primary-runtime/dependencies"; mkdir -p "$DEPS"
 
-# node: 用官方 Linux 发行版，保留 dmg 的 node_modules 布局
-echo "  · node $("$B/dl"/node-v24.21.0-linux-$NODE_ARCH/bin/node --version 2>/dev/null || echo '?')"
-rm -rf "$DEPS/node"; mkdir -p "$DEPS/node"
-tar xJf "$B/dl/node-v24.21.0-linux-$NODE_ARCH.tar.xz" -C /tmp "node-v24.21.0-linux-$NODE_ARCH"
-cp -a "/tmp/node-v24.21.0-linux-$NODE_ARCH/bin" "$DEPS/node/"
-cp -a "/tmp/node-v24.21.0-linux-$NODE_ARCH/lib" "$DEPS/node/" 2>/dev/null || true
-cp -a "/tmp/node-v24.21.0-linux-$NODE_ARCH/include" "$DEPS/node/" 2>/dev/null || true
-cp -a "/tmp/node-v24.21.0-linux-$NODE_ARCH/share" "$DEPS/node/" 2>/dev/null || true
-cp -a "/tmp/node-v24.21.0-linux-$NODE_ARCH/LICENSE" "$DEPS/node/" 2>/dev/null || true
-mkdir -p "$DEPS/node/node_modules"
-rm -rf "/tmp/node-v24.21.0-linux-$NODE_ARCH"
+# Node 与 pypdf 由 prepare-runtime 从官方版本元数据和已验缓存生成。
 
-# pnpm: 纯 JS，直接沿用 dmg 里的 11.28.5
-echo "  · pnpm 11.28.5 (沿用 dmg)"
+# pnpm: 纯 JS，沿用已校验版本的 DMG payload。
+echo "  · pnpm $PNPM_VER (沿用 dmg)"
 cp -a "$DMG/runtime/primary-runtime/dependencies/pnpm" "$DEPS/pnpm"
 
-# python: install_only_stripped 变体
-echo "  · python 3.12.14"
-rm -rf "$DEPS/python" /tmp/pyx-$ARCH
-mkdir -p /tmp/pyx-$ARCH
-tar xzf "$B/dl/python-3.12.14-$PY_ARCH.tar.gz" -C /tmp/pyx-$ARCH
-cp -a /tmp/pyx-$ARCH/python "$DEPS/python"
-rm -rf /tmp/pyx-$ARCH
-SITE="$DEPS/python/lib/python3.12/site-packages"
+# python: 与官方 runtime.json 版本精确匹配的 install_only_stripped 变体。
+echo "  · python $PYTHON_VER"
+PYTHON_ARCHIVE="$B/dl/python-${PYTHON_VER}-${PY_ARCH}.tar.gz"
+[ -f "$PYTHON_ARCHIVE" ] || { echo "缺少 Python cache: $PYTHON_ARCHIVE" >&2; exit 1; }
+PY_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dsh-python-$ARCH.XXXXXX")"
+trap 'rm -rf "$PY_TMP"' EXIT
+rm -rf "$DEPS/python"
+tar xzf "$PYTHON_ARCHIVE" -C "$PY_TMP"
+cp -a "$PY_TMP/python" "$DEPS/python"
+SITE="$DEPS/python/lib/python${PYTHON_MINOR}/site-packages"
 mkdir -p "$SITE"
 
 say "4/6 交叉安装 Python 站点包 ($ARCH)"
 pip3 install --quiet --no-cache-dir --target "$SITE" $PIP_PLAT \
-  --python-version 3.12 --implementation cp --only-binary=:all: \
+  --python-version "$PYTHON_MINOR" --implementation cp --only-binary=:all: \
   numpy==2.3.5 pandas==3.0.1 Pillow==12.3.0 lxml==6.1.3 \
   python-docx==1.2.0 python-pptx==1.0.2 openpyxl==3.1.5 XlsxWriter==3.2.9 \
   python-dateutil==2.9.0.post0 six==1.17.0 tzdata==2025.2 \
@@ -110,6 +111,12 @@ d["arch"] = "x64" if arch == "x64" else "arm64"
 json.dump(d, open(p, "w"), indent=2, ensure_ascii=False)
 print("  runtime.json:", d["platform"], d["arch"])
 PY
+python3 "$B/scripts/runtime-inputs.py" prepare-runtime \
+  --official-primary "$DMG/runtime/primary-runtime" \
+  --linux-primary "$RT/primary-runtime" \
+  --target "$RT/primary-runtime" \
+  --node-archive "$B/dl/node-v${NODE_VER}-linux-${NODE_ARCH}.tar.xz" \
+  --app-version "$DESKTOP_VER" --arch "$ARCH"
 
 say "5/6 替换原生模块 -> Linux $ARCH"
 "$B/swap-native-linux.sh" "$OUT/resources/app" "$B/dl/linux-$ARCH" "$ARCH"

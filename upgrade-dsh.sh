@@ -14,6 +14,8 @@
 #   upgrade-dsh.sh --check         # 只检查有没有新版，不构建
 #   upgrade-dsh.sh --dmg <path>    # 用指定 dmg
 #   upgrade-dsh.sh --keep          # 构建完不切换 current
+#   upgrade-dsh.sh --rebuild       # 同版本也重新构建（载荷或工具链更新）
+#   upgrade-dsh.sh --build-only    # 清单校验后退出，不启动、不安装、不刷新桌面项
 #
 # 退出码: 0 成功 / 1 失败 / 2 无需升级
 set -uo pipefail
@@ -23,18 +25,26 @@ APPS="$HOME/Applications/DSH Desktop"
 DMG_URL="https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg"
 DL="$B/dl"
 OTHERS="$B/others"
-WORKTREE="$B/work"
+WORKTREE="${DSH_WORK_DIR:-$B/work}"
 LOG_PREFIX="[upgrade]"
+UPSTREAM_REMOTE="${DSH_UPSTREAM_REMOTE:-upstream}"
+if ! git -C "$B" remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
+  UPSTREAM_REMOTE="${DSH_FALLBACK_REMOTE:-origin}"
+fi
 
 MODE=upgrade
 DMG_SRC=""
 SWITCH=1
+REBUILD=0
+BUILD_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check; shift ;;
     --dmg) DMG_SRC="${2:?--dmg 需要路径}"; shift 2 ;;
     --keep) SWITCH=0; shift ;;
+    --rebuild) REBUILD=1; shift ;;
+    --build-only) BUILD_ONLY=1; shift ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 1 ;;
   esac
@@ -44,6 +54,10 @@ say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 info() { printf '%s %s\n' "$LOG_PREFIX" "$*"; }
 fail() { printf '\033[31m%s ✗ %s\033[0m\n' "$LOG_PREFIX" "$*" >&2; exit 1; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+
+if [ "$MODE" = check ] && { [ "$REBUILD" = 1 ] || [ "$BUILD_ONLY" = 1 ]; }; then
+  fail "--check 与 --rebuild/--build-only 冲突"
+fi
 
 mkdir -p "$DL" "$OTHERS" "$WORKTREE"
 
@@ -95,13 +109,20 @@ info "当前已装: ${CUR_VER:-（无）}"
 # 上游应用没动，不代表工具链没动：补丁锚点、原生包版本、安装脚本都可能已修正。
 toolchain_check() {
   git -C "$B" rev-parse --git-dir >/dev/null 2>&1 || return 0
-  timeout 25 git -C "$B" fetch -q origin 2>/dev/null || info "（无法访问 origin，跳过工具链检查）"
-  local behind
-  behind="$(git -C "$B" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+  if ! timeout 25 git -C "$B" fetch -q "$UPSTREAM_REMOTE" 2>/dev/null; then
+    info "（未取得 $UPSTREAM_REMOTE 更新，跳过工具链检查）"
+    return 0
+  fi
+  local behind remote_ref
+  remote_ref="$UPSTREAM_REMOTE/main"
+  if ! behind="$(git -C "$B" rev-list --count "HEAD..$remote_ref" 2>/dev/null)"; then
+    info "（未取得 $remote_ref 引用，跳过工具链检查）"
+    return 0
+  fi
   if [ "${behind:-0}" -gt 0 ]; then
-    info "!! 工具链落后上游 $behind 个提交：先 git merge origin/main 再升级（新版补丁/脚本可能已修掉你正踩的坑）"
+    info "!! 工具链落后上游 $behind 个提交：先 git merge $remote_ref 再升级（新版补丁/脚本可能已修掉你正踩的坑）"
   else
-    ok "工具链与 origin/main 一致"
+    ok "工具链与 $remote_ref 一致"
   fi
 }
 
@@ -125,10 +146,18 @@ APP_DIR="$(find "$EXTRACT" -maxdepth 1 -type d -name 'DeepSeek Harness *' | head
 NEW_VER="$(basename "$APP_DIR" | sed -E 's/^DeepSeek Harness (.*)-arm64$/\1/')"
 RES="$APP_DIR/DeepSeek Harness.app/Contents/Resources"
 [ -d "$RES" ] || fail "找不到 app 的 Resources 目录"
-ok "上游版本: $NEW_VER"
+RELEASE_INFO="$(python3 "$B/scripts/runtime-inputs.py" inspect-release --resources "$RES")" ||
+  fail "读取官方 runtime 元数据失败"
+read -r PAYLOAD_VER ELECTRON_VER NODE_VER PYTHON_VER PNPM_VER < <(
+  printf '%s\n' "$RELEASE_INFO" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["desktop"], d["electron"], d["node"], d["python"], d["pnpm"])'
+)
+[ "$NEW_VER" = "$PAYLOAD_VER" ] || fail "DMG 目录版本 $NEW_VER ≠ runtime.json 版本 $PAYLOAD_VER"
+ELECTRON_ARCHIVE="$DL/electron-${ELECTRON_VER}-linux-x64.zip"
+DSH_BUILD_ID="${DSH_BUILD_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
+ok "上游版本: $NEW_VER（Electron $ELECTRON_VER / Node $NODE_VER / Python $PYTHON_VER / pnpm $PNPM_VER）"
 
-if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ]; then
-  info "已是最新版本，无需升级（要强制重建请先删 current 或换 --dmg）"
+if [ "$NEW_VER" = "$CUR_VER" ] && [ "$MODE" = upgrade ] && [ "$REBUILD" = 0 ]; then
+  info "已安装相同版本；载荷或工具链更新时使用 --rebuild 重建"
   exit 2
 fi
 if [ "$MODE" = check ]; then
@@ -141,127 +170,51 @@ if [ "$MODE" = check ]; then
   exit 0
 fi
 
-# 原生模块版本是复用 dl/ 的前提：上游换版就必须重新取包，否则 ABI 可能不匹配。
-say "2/8 核对原生模块版本"
-NATIVE_VER="$(python3 - "$RES" <<'PY'
-import json, os, struct, sys
-res = sys.argv[1]
-asar = os.path.join(res, 'app.asar')
-# 注意：文件句柄必须活到下面 seek 完才关。写成 with 块只包住读头，
-# 后面 ver() 里的 f.seek 会撞 "seek of closed file"（0.2.2-rc.2 实测踩到）。
-f = open(asar, 'rb')
-_, pickle, _, hdr = struct.unpack('<IIII', f.read(16))
-base = 8 + pickle
-j = json.loads(f.read(hdr).decode('utf8'))
-nm = j['files']['dsh']['files']['node_modules']['files']
-def lookup(path):
-    node = {'files': nm}
-    for part in path.split('/'):
-        node = node.get('files', {}).get(part)
-        if node is None:
-            return None
-    return node
-def ver(path):
-    e = lookup(path + '/package.json')
-    if not e:
-        return ''
-    if 'offset' not in e:                      # unpacked 条目
-        up = os.path.join(res, 'app.asar.unpacked', 'dsh', path, 'package.json')
-        try:
-            return json.load(open(up)).get('version', '')
-        except OSError:
-            return ''
-    f.seek(base + int(e['offset']))
-    return json.loads(f.read(e['size']).decode('utf8')).get('version', '')
-for pkg in ('@img/sharp-darwin-arm64', '@img/sharp-libvips-darwin-arm64',
-            'sherpa-onnx-darwin-arm64', '@vscode/ripgrep-darwin-arm64',
-            'node-addon-require-builtin-darwin-arm64',
-            '@deepseek-ai/node-addon-system-darwin-arm64',
-            '@deepseek-ai/libreoffice-kit'):
-    print(f'{pkg}={ver(pkg)}')
-f.close()
-PY
-)"
-echo "$NATIVE_VER" | sed 's/^/  /'
-
-# 已装的 Linux 包版本是「复用 dl/ 是否安全」的判据
-INSTALLED_NATIVE=""
-if [ -d "$APPS/current/resources/app/dsh/node_modules" ]; then
-  INSTALLED_NATIVE="$(python3 - "$APPS/current/resources/app/dsh/node_modules" <<'PY'
-import json, sys, os
-nm = sys.argv[1]
-for pkg in ('@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64',
-            'sherpa-onnx-linux-x64', '@vscode/ripgrep-linux-x64',
-            'node-addon-require-builtin-linux-x64-gnu',
-            '@deepseek-ai/node-addon-system-linux-x64',
-            '@deepseek-ai/libreoffice-kit-wasm'):
-    try:
-        v = json.load(open(os.path.join(nm, pkg, 'package.json')))['version']
-    except (OSError, KeyError):
-        v = ''
-    print(f'{pkg}={v}')
-PY
-)"
-fi
-
-if [ -d "$DL/linux-x64" ] && [ "$(ls -1 "$DL/linux-x64" 2>/dev/null | wc -l)" -ge 8 ]; then
-  ok "dl/linux-x64 已就绪（$(ls -1 "$DL/linux-x64" | wc -l) 个包），复用"
-  REUSE_DL=1
-else
-  REUSE_DL=0
-fi
+say "2/8 校验 Linux 原生模块与 runtime 缓存"
 
 # ── 3. 展开应用树 ────────────────────────────────────────────────────────
 say "3/8 展开应用载荷"
 OUT_TREE="$B/out-$NEW_VER"
 rm -rf "$OUT_TREE"; mkdir -p "$OUT_TREE/resources"
-python3 "$B/tools/unpack-asar.py" "$RES" "$OUT_TREE/resources/app" || fail "asar 展开失败"
+python3 "$B/scripts/extract-asar.py" "$RES/app.asar" "$OUT_TREE/resources/app" || fail "asar 展开失败"
+python3 "$B/scripts/runtime-inputs.py" verify-cache \
+  --resources "$RES" --app-tree "$OUT_TREE/resources/app" --cache-dir "$DL" --arch x64 ||
+  fail "Linux runtime / Electron / 原生模块缓存与官方载荷不匹配"
 
 # Electron 骨架
-[ -f "$DL/electron-44.7.0-linux-x64.zip" ] || fail "缺少 dl/electron-44.7.0-linux-x64.zip"
-(cd "$OUT_TREE" && unzip -oq "$DL/electron-44.7.0-linux-x64.zip" && mv electron deepseek-harness && rm -f resources/default_app.asar) ||
+[ -f "$ELECTRON_ARCHIVE" ] || fail "缺少 $ELECTRON_ARCHIVE"
+(cd "$OUT_TREE" && unzip -oq "$ELECTRON_ARCHIVE" && mv electron deepseek-harness && rm -f resources/default_app.asar) ||
   fail "Electron 骨架铺设有误"
 ok "Electron 骨架就绪"
 
 # ── 4. 平台运行载荷与原生模块 ─────────────────────────────────────────────
 say "4/8 平台适配"
 
-if [ "$REUSE_DL" = 1 ]; then
-  "$B/swap-native-linux.sh" "$OUT_TREE/resources/app" "$DL/linux-x64" x64 || fail "原生模块替换失败"
-  # dsh-sandbox-windows-acl 是 dsh-sandbox-local 的静态 import，版本必须严格跟随。
-  # 旧版脚本只在「缺失」时补装，dmg 里带着旧版本时会静默留下版本不符 —— 表现是
-  # 官方四预设 roster 全 broken，而不是启动失败，很难联想到这里。
-  ACL_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/package.json'))['version'])" 2>/dev/null || echo 缺失)"
-  SBOX_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-local/package.json'))['version'])" 2>/dev/null || echo 缺失)"
-  [ "$ACL_VER" = "$SBOX_VER" ] || fail "dsh-sandbox-windows-acl 版本 $ACL_VER ≠ dsh-sandbox-local $SBOX_VER"
-  ok "sandbox-acl 版本对齐（$ACL_VER）"
-else
-  fail "dl/linux-x64 不完整，需按 docs/AGENT_PROMPT_REBUILD.md §3.4 补齐"
-fi
+"$B/swap-native-linux.sh" "$OUT_TREE/resources/app" "$DL/linux-x64" x64 || fail "原生模块替换失败"
+# dsh-sandbox-windows-acl 是 dsh-sandbox-local 的静态 import，版本必须严格跟随。
+# 旧版脚本只在「缺失」时补装，dmg 里带着旧版本时会静默留下版本不符。
+ACL_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-windows-acl/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+SBOX_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-sandbox-local/package.json'))['version'])" 2>/dev/null || echo 缺失)"
+[ "$ACL_VER" = "$SBOX_VER" ] || fail "dsh-sandbox-windows-acl 版本 $ACL_VER ≠ dsh-sandbox-local $SBOX_VER"
+ok "sandbox-acl 版本对齐（$ACL_VER）"
 
-# runtime：node/python/pnpm 版本未变时可从现有安装复用（528 MB，避免重复下载）
+# 以现有 Linux runtime 为底，按本次 DMG 的版本元数据替换 Node 与 pypdf。
 R_TARGET="$OUT_TREE/resources/runtime"
 mkdir -p "$R_TARGET"
 cp -a "$RES/runtime/office-skills" "$RES/runtime/cli" "$RES/runtime/versions.json" "$R_TARGET/" 2>/dev/null
 mkdir -p "$R_TARGET/bin"; cp -a "$RES/runtime/bin/." "$R_TARGET/bin/" 2>/dev/null
 if [ -d "$APPS/current/resources/runtime/primary-runtime" ]; then
   cp -a "$APPS/current/resources/runtime/primary-runtime" "$R_TARGET/" || fail "runtime 复用失败"
-  ok "runtime 复用现有安装"
 else
   fail "找不到可复用的 primary-runtime，请按文档 §3.3 准备"
 fi
-
-# 修正 runtime.json：版本号与平台必须与本次构建一致
-python3 - "$R_TARGET/primary-runtime/runtime.json" "$NEW_VER" <<'PY'
-import json, sys
-p, ver = sys.argv[1], sys.argv[2]
-d = json.load(open(p))
-d['desktopVersion'] = ver
-d['platform'] = 'linux'
-d['arch'] = 'x64'
-json.dump(d, open(p, 'w'), ensure_ascii=False, indent=2)
-PY
-ok "runtime.json → $NEW_VER / linux / x64"
+python3 "$B/scripts/runtime-inputs.py" prepare-runtime \
+  --official-primary "$RES/runtime/primary-runtime" \
+  --linux-primary "$R_TARGET/primary-runtime" \
+  --target "$R_TARGET/primary-runtime" \
+  --node-archive "$DL/node-v${NODE_VER}-linux-x64.tar.xz" \
+  --app-version "$NEW_VER" --arch x64 || fail "primary-runtime 与官方版本不兼容"
+ok "primary-runtime → $NEW_VER / linux / x64"
 
 cp -a "$B/icons/32x32/deepseek-harness.png" "$OUT_TREE/resources/tray.png" || fail "托盘图标缺失"
 
@@ -289,6 +242,10 @@ apply_or_die "patch-mac-chrome" python3 "$P/patch-mac-chrome.py" "$OUT_TREE/reso
 python3 "$P/patch-kde-material.py"      "$OUT_TREE/resources/app" || fail "patch-kde-material 失败"
 python3 "$P/patch-linux-identity.py"    "$OUT_TREE/resources/app" || fail "patch-linux-identity 失败"
 python3 "$P/patch-fullscreen-reveal.py" "$OUT_TREE/resources/app" || fail "patch-fullscreen-reveal 失败"
+# 关于页版本标记：同版本重打包后两套安装的界面版本号一模一样，分不出在跑哪一份。
+# 只加 semver build metadata（+linux.<构建戳>），上游版本字段一律不动 ——
+# 更新策略读的是 desktop-runtime.json 的 release.version，不受这里影响。
+apply_or_die "patch-version-label" python3 "$P/patch-version-label.py" "$OUT_TREE/resources/app" "$DSH_BUILD_ID"
 ok "平台补丁完成"
 
 FP="$OUT_TREE/resources/app/dsh/node_modules/node-addon-require-builtin-linux-x64-gnu/prebuilt/linux-x64-gnu-napi-v9.node"
@@ -314,6 +271,9 @@ grep -q 'dsh-tray-restart' "$MAIN_JS" || fail "main.js 缺少托盘重启项标�
 grep -q 'dsh-mac-chrome' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "mac-chrome 未注入 preload"
 grep -q 'dsh-kde-material' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "kde-material 未注入"
 grep -q 'dsh-fullscreen-reveal' "$OUT_TREE/resources/app/lib/preload-app.cjs" || fail "fullscreen-reveal 未注入"
+# 关于页版本标记：上游改文案时锚点会静默失配，这里兜住
+SETTINGS_CLIENT="$OUT_TREE/resources/app/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-general/lib/client.js"
+grep -q '+linux.' "$SETTINGS_CLIENT" || fail "关于页版本标记未写入"
 ok "全部标记在位"
 
 # 图片链路回归：多图并发 + 四种格式 + 坏数据处理。旧版句柄缓存会在并发下
@@ -337,11 +297,21 @@ for patchfile in hide-model-scaffold-tags run-code-unknown-tool; do
     ok "$patchfile 已重放"
   elif (cd "$DSH_ROOT" && patch -p1 --dry-run --reverse --silent < "$pf" >/dev/null 2>&1); then
     ok "$patchfile 已在位（幂等）"
+  elif [ "$patchfile" = "hide-model-scaffold-tags" ] &&
+       python3 "$P/patch-hide-model-scaffold-tags.py" \
+         "$DSH_ROOT/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js" "$NEW_VER"; then
+    ok "$patchfile 已按 DSH $NEW_VER 结构适配重放"
   else
     info "!! $patchfile 锚点漂移，需人工适配（见 ~/.dsh/profiles/desktop/OVERRIDE-MANIFEST.md）"
     O3O4_NEEDS_WORK=1
   fi
 done
+
+# A build-only run may produce an inspectable tree, but an unresolved user
+# overlay must never flow into smoke/install even with --keep (which still copies).
+if [ "${O3O4_NEEDS_WORK:-0}" = 1 ] && [ "$BUILD_ONLY" = 0 ]; then
+  fail "O3/O4 覆盖锚点未适配；拒绝启动、安装或切换 current，请先完成隔离验证"
+fi
 
 # ── 7. 冒烟测试 ──────────────────────────────────────────────────────────
 say "7/8 冒烟测试"
@@ -353,66 +323,31 @@ node --check "$MAIN_JS" >/dev/null || fail "最终 main.js 语法检查失败"
 python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 || fail "Linux资源清单生成失败"
 python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 --check || fail "Linux资源清单校验失败"
 
-NODE_BIN="$OUT_TREE/resources/runtime/primary-runtime/dependencies/node/bin/node"
-SMOKE_UD="$(mktemp -d)"
-info "启动测试（独立 userData，避免单实例锁）…"
-( cd "$OUT_TREE" && env -u ELECTRON_RUN_AS_NODE timeout 75 ./deepseek-harness \
-    --user-data-dir="$SMOKE_UD" > "$WORKTREE/smoke.log" 2>&1 ) &
-SMOKE_PID=$!
-for _ in $(seq 1 30); do
-  sleep 2
-  grep -q 'dsh web: http://' "$WORKTREE/smoke.log" && break
-done
-if grep -q 'dsh web: http://' "$WORKTREE/smoke.log"; then
-  URL="$(grep -o 'dsh web: http://[^ ]*' "$WORKTREE/smoke.log" | head -1 | sed 's/dsh web: //')"
-  ok "服务已起: ${URL%%\?*}"
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' "$URL" 2>/dev/null)"
-  info "登录页 HTTP $CODE（303 表示 token 换 cookie，正常）"
-  TOKEN_OK="$(curl -s -c "$SMOKE_UD/ck" -L -o "$SMOKE_UD/p.html" -w '%{http_code}' "$URL" 2>/dev/null)"
-  [ "$TOKEN_OK" = 200 ] && ok "跟随重定向后 HTTP 200（页面 $(stat -c%s "$SMOKE_UD/p.html" 2>/dev/null) 字节）" ||
-    info "!! 页面取回异常: HTTP $TOKEN_OK"
-else
-  pkill -f "$OUT_TREE/deepseek-harness" 2>/dev/null
-  rm -rf "$SMOKE_UD"
-  fail "启动测试失败，日志见 $WORKTREE/smoke.log"
+if [ "$BUILD_ONLY" = 1 ]; then
+  info "--build-only：构建与清单校验完成，产物在 $OUT_TREE；尚未启动或安装"
+  exit 0
 fi
-pkill -f "$OUT_TREE/deepseek-harness" 2>/dev/null; sleep 1
-rm -rf "$SMOKE_UD"
 
-# Agent 预设回归：标准/PTC/极简/cordis 必须全部 broken=(无)
-if [ -f "$HOME/.dsh/tools/roster.mjs" ]; then
-  info "Agent 预设回归…"
-  ROSTER_OUT="$(DSH_HOME="$HOME/.dsh" timeout 150 "$NODE_BIN" "$HOME/.dsh/tools/roster.mjs" \
-      "$OUT_TREE/resources/app/dsh" "$HOME/.dsh/profiles/desktop" 2>&1)"
-  echo "$ROSTER_OUT" | grep -E '^  [a-z-]+: broken=' | sed 's/^/  /'
-  if echo "$ROSTER_OUT" | grep -qE '^  (standard|ptc|minimal|cordis): broken=(?!\(无\)).+'; then
-    fail "官方四预设存在 broken —— 通常是 dsh-sandbox-windows-acl 缺失或版本不符"
-  fi
-  if echo "$ROSTER_OUT" | grep -qE '^  .+: broken='; then
-    BROKEN_ANY="$(echo "$ROSTER_OUT" | grep -E '^  .+: broken=' | grep -v '(无)')"
-    [ -n "$BROKEN_ANY" ] && info "!! 非官方预设 broken（多为插件 peer 不匹配，见下）:
-$BROKEN_ANY"
-  fi
-  ok "官方四预设全部正常"
-else
-  info "跳过 roster（~/.dsh/tools/roster.mjs 不存在）"
-fi
+info "启动测试（独立 HOME/DSH_HOME/userData）…"
+python3 "$B/scripts/smoke-tree.py" "$OUT_TREE" --work "$WORKTREE" || fail "启动测试失败，日志见 $WORKTREE/smoke.log"
 
 # ── 8. 安装与切换 ────────────────────────────────────────────────────────
 say "8/8 安装"
 TARGET="$APPS/$NEW_VER-official"
 if [ -e "$TARGET" ]; then
-  BAK="$TARGET.rollback-$(date +%Y%m%d%H%M%S)"
-  info "目标已存在，改名为回滚点: $(basename "$BAK")"
-  mv "$TARGET" "$BAK"
+  TARGET="$(mktemp -d "$APPS/$NEW_VER-official.rebuild-XXXXXX")" || fail "创建同版安装目录失败"
+  info "保留现有目录，同版重建安装到: $(basename "$TARGET")"
+else
+  mkdir "$TARGET" || fail "创建安装目录失败"
 fi
-cp -a "$OUT_TREE" "$TARGET" || fail "复制到 $TARGET 失败"
+cp -a "$OUT_TREE/." "$TARGET/" || fail "复制到 $TARGET 失败"
+python3 "$B/scripts/runtime-manifest.py" "$TARGET/resources" --arch x64 --check || fail "安装副本清单校验失败"
 ok "已安装 $TARGET ($(du -sh "$TARGET" | cut -f1))"
 
 if [ "$SWITCH" = 1 ]; then
   PREV="$(readlink "$APPS/current" 2>/dev/null)"
-  ( cd "$APPS" && ln -s "$NEW_VER-official" current.new && mv -Tf current.new current ) || fail "切换 current 失败"
-  ok "current → $NEW_VER-official"
+  ( cd "$APPS" && ln -s "$(basename "$TARGET")" "current.new.$$" && mv -Tf "current.new.$$" current ) || fail "切换 current 失败"
+  ok "current → $(basename "$TARGET")"
   [ -n "$PREV" ] && info "回滚命令: cd '$APPS' && ln -s '$PREV' current.new && mv -Tf current.new current"
 else
   info "--keep：未切换 current，产物在 $TARGET"
@@ -421,16 +356,20 @@ fi
 # 桌面项/启动器的版本号是手写描述，不会跟 current 软链走。不刷新的话，任务栏与
 # 跳转列表会一直自称升级前的版本 —— 而它看上去像"没升级成功"。
 say "8b/8 刷新桌面项与启动器版本号"
-if [ -x "$B/refresh-desktop-entry.sh" ]; then
-  "$B/refresh-desktop-entry.sh" "$NEW_VER" 2>&1 | sed 's/^/  /'
+if [ "$SWITCH" = 1 ]; then
+  if [ -x "$B/refresh-desktop-entry.sh" ]; then
+    "$B/refresh-desktop-entry.sh" "$NEW_VER" 2>&1 | sed 's/^/  /'
+  else
+    info "跳过（refresh-desktop-entry.sh 不存在）"
+  fi
 else
-  info "跳过（refresh-desktop-entry.sh 不存在）"
+  info "--keep：current 未切换，不刷新桌面项或启动器版本号"
 fi
 
-# 越层改动登记值随构建变化，更新后自检才不会误报
+# 越层改动登记值随构建变化，更新后自检才不会误报。
+# --keep 安装尚未激活，不能把登记指向未激活的构建树。
 say "收尾：更新越层改动登记"
-if [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
-  TS="$(date +%Y%m%dT%H%M%S)"
+if [ "$SWITCH" = 1 ] && [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
   CHAT="$TARGET/resources/app/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js"
   if [ -f "$CHAT" ]; then
     NEW_HASH="$(sha256sum "$CHAT" | cut -d' ' -f1)"
@@ -438,6 +377,8 @@ if [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
     info "O3_PATCHED 已更新为 $NEW_HASH"
   fi
   bash "$HOME/.dsh/verify-overrides.sh" 2>&1 | sed 's/^/  /'
+elif [ "$SWITCH" = 0 ] && [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
+  info "--keep：current 未切换，跳过活动安装的覆盖登记更新"
 fi
 
 printf '\n\033[1m完成：%s → %s\033[0m\n' "${CUR_VER:-（全新）}" "$NEW_VER"

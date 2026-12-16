@@ -31,7 +31,7 @@ fi
 [ -n "${VER:-}" ] || { echo "无法确定上游版本：$RUNTIME_JSON 缺失或无 desktopVersion（可用 DSH_VER=x.y.z 覆盖）" >&2; exit 1; }
 VER_PKG="${VER/-/_}"   # 0.2.2-rc.1 -> 0.2.2_rc.1（与历史产物命名一致）
 ELECTRON_VER="$(tr -d '[:space:]' < "$SRC/version" 2>/dev/null || true)"
-[ -n "$ELECTRON_VER" ] || ELECTRON_VER="44.7.0"
+[ -n "$ELECTRON_VER" ] || { echo "无法确定 Electron 版本：$SRC/version 缺失或为空" >&2; exit 1; }
 
 WORK="/tmp/dsh-build-$ARCH"          # tmpfs: real POSIX permissions, writable
 OUT="${DSH_OUT:-$B/dist}"            # DSH_OUT 可指向单独目录，避免多轮构建产物混在一起

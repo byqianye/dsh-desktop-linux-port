@@ -1,6 +1,6 @@
 # DSH Linux 升级流程
 
-一条命令：`~/项目/deepseek-harness-desktop-linux/upgrade-dsh.sh`
+在仓库根目录运行：`./upgrade-dsh.sh`。
 
 ## 为什么需要专门流程
 
@@ -23,16 +23,42 @@
 ## 用法
 
 ```bash
-cd ~/项目/deepseek-harness-desktop-linux
+git clone https://github.com/byqianye/dsh-desktop-linux-port.git
+cd dsh-desktop-linux-port
+git remote add upstream https://github.com/macOS-Terminal/deepseek-harness-desktop-linux.git
+git fetch upstream
 ./upgrade-dsh.sh              # 升级到官方当前 dmg 的版本
 ./upgrade-dsh.sh --check      # 只查有没有新版（exit 2 = 已最新）
 ./upgrade-dsh.sh --keep       # 构建但不切 current
 ./upgrade-dsh.sh --dmg <path> # 用指定 dmg
+./upgrade-dsh.sh --rebuild    # 版本相同时仍重建
+./upgrade-dsh.sh --rebuild --build-only # 只构建并校验；不启动、不安装、不刷新桌面项
 ```
 
 脚本做八步：取 dmg → 核对原生模块版本 → 展开载荷 → 平台适配 → 打补丁 →
-重放 O3/O4 → 冒烟测试（真启动 + 官方四预设回归 + image-worker 图片链路回归）→
-安装并切 current。
+重放 O3/O4 → 隔离冒烟（独立 HOME/DSH_HOME/userData、带 cookie 跟随重定向的 HTTP 200；图片链路已在 5c 验证）→ 安装并切 current。
+
+`--build-only` 在生命周期、诊断、语法和资源清单校验后退出，不执行启动验证。启动验证通常另行运行 `python3 scripts/smoke-tree.py <产物目录> --work work`，但必须先确认没有未解决的补丁锚点。**构建与清单通过不等于本机覆盖已通过验证**：
+
+### 0.3.0-rc.3 本轮状态（截至 2026-12-16）
+
+使用官方滚动地址 `https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg`。响应文件名为 `deepseek-harness-0.3.0-rc.3-mac-arm64.dmg`，大小 287,408,636 字节，SHA-256 `f857a6553134b2a7936044b5283e80099a8640bc3c201f061efaa09c5353eda5`。载荷元数据为 Electron 44.11.5、Node 24.22.3、Python 3.12.14、pnpm 11.28.5。
+
+执行 `bash ./upgrade-dsh.sh --dmg ./others/dsh-latest-macos-arm64.dmg` 成功：Linux x86_64 资源清单 34,636 项生成与复核通过；Linux 原生包架构核验通过；O3 `hide-model-scaffold-tags` 按 rc.3 结构适配重放，O4 补丁和 O7 托盘重启标记通过；图片隔离回归（含 24 个不同源并发）通过。`python3 -m unittest discover -s tests -p 'test_*.py' -v` 为 94 项通过。
+
+产物已安装到 `~/Applications/DSH Desktop/0.3.0-rc.3-official`（约 1.4 GiB），安装副本再次通过 34,636 项资源清单检查；`current` 已原子切换至新目录，旧 `0.3.0-rc.1-official` 目录保留。安装后隔离启动冒烟返回 HTTP 200（50,365 字节）。构建脚本输出的回滚目标为 `0.3.0-rc.1-official`。
+
+本轮没有进行桌面 GUI、真实账号、模型请求或用户插件人工验收；启动新 GUI 后仍需做人工复验。冒烟仅使用独立 HOME/DSH_HOME/userData，不读取本机配置或用户插件。
+
+#### 0.3.0-rc.1 历史验证（截至 2026-12-14）
+
+此前的 rc.1 build-only 记录为 34,596 项资源清单、O3/O4 覆盖重放和构建树隔离 HTTP 200；当时尚未安装或切换 `current`。该历史状态不代表当前安装版本。
+
+若 O3/O4 锚点漂移，`--build-only` 仍可生成供检查的构建树，但普通升级与 `--keep` 都会在启动冒烟、复制或切换前失败关闭；`--keep` 不是跳过安装复制的选项。不要忽略告警或强行应用旧覆盖；保留现有安装与 profile 数据不变。
+
+冒烟仅使用内置默认 profile，不加载用户插件或本机私有 roster 脚本。它检查 HTTP 页面就绪；四模式菜单与账号/插件业务流程需要分别验证。失败会停止安装并保存脱敏日志。
+
+同版本目标已存在时，使用新的 `*-official.rebuild-*` 目录；旧安装保留原路径。复制完成后再次校验清单，再原子切换 `current`。当前进程继续使用旧目录，下次启动生效。回滚时按脚本输出将 `current` 原子指回原目标。
 
 > 图片链路回归（5c/8）会跑 `image-worker-src/verify-image-worker.cjs`：四种格式、
 > 24 个不同源并发、坏数据、Electron 进程无 libvips、facade 版本
@@ -45,13 +71,9 @@ cd ~/项目/deepseek-harness-desktop-linux
 ## 版本与输入复用规则
 
 - 版本号自动取自 dmg 内目录名，再写进 `runtime.json` 的 `desktopVersion`。
-- `dl/linux-x64/` 的原生包只有在上游换了原生模块版本时才需要重取。判断依据：
-  比对 dmg 里 darwin 包的版本与已装 Linux 包版本。历史情况：
-  - 0.2.1-rc.5 → 0.2.2-rc.1：**全部未变**（sharp 0.35.5 / libvips 1.3.4 /
-    sherpa 1.13.8 / koffi 3.1.1 / ripgrep 1.18.0 / addon-system 0.1.2 /
-    libreoffice 0.1.5），`dl/` 直接复用。
-  - Electron 也是 0.2.1-rc.5 起固定 44.7.0；Node 24.21.0 / Python 3.12.14 未变，
-    所以 `resources/runtime/primary-runtime` 从现有安装复制，省 528 MB 下载。
+- 入口从 DMG 的 `runtime.json` 与 Electron `Info.plist` 读取版本，要求目录版本一致；`runtime-inputs.py verify-cache` 逐项校验 Electron archive、Node archive、9 个 Linux 原生包的名称及版本范围，并确认 `node-pty` 含目标架构预构建文件。缺失、版本不符或载荷结构不符会停止，不以缓存文件数量代替校验。
+- `prepare-runtime` 要求现有 Linux runtime 的 Python 与 pnpm 版本和 DMG 声明一致；Node 从已验证的 Linux archive 更新，pypdf 从 DMG 官方 runtime 复制。对应输入缺失或不一致会失败关闭。
+- 历史记录：0.2.1-rc.5 → 0.2.2-rc.1 时，Electron 44.7.0、Node 24.21.0、Python 3.12.14 及列出的原生包版本未变，因此当时可以复用 `dl/` 缓存。不要把该历史版本表当作当前 DMG 的预期版本。
 - 真要重取原生包时按 `docs/AGENT_PROMPT_REBUILD.md` §3.4 的包名与版本操作。
 
 ## 锚点漂移怎么修
@@ -95,7 +117,7 @@ python3 patches/patch-main.py <DSH>/resources/app/lib/main.js --tray-restart-onl
 **盘查方法**：
 
 ```bash
-cd ~/.dsh/profiles/desktop && node -e '
+DSH_PROFILE="${DSH_PROFILE:-$HOME/.dsh/profiles/desktop}" && cd "$DSH_PROFILE" && node -e '
 const semver=require("semver"),fs=require("fs"),path=require("path");
 const b=JSON.parse(fs.readFileSync("package.json","utf8"));
 const RT=process.argv[1], OPT={includePrerelease:true};
@@ -123,10 +145,9 @@ for(const p of b.dsh.profile.bundles){
   `name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'` 都会让整个 preset
   `broken=tool-subagent-list-agents ... never started`。
   → 删掉那一行即可（主入口已注册 `list_agents`，不会再重复）。
-  已改 `~/.dsh/profiles/desktop/node_modules/dsh-stack/preset/agent.cordis.yml`。
-- `dsh` 内部 `dump-config-<hash>.js` 的 hash 变了（`CxNkSYcK` → `DuXZcU0e`）。
-  任何写死该 hash 的脚本都会失效 —— `~/.dsh/tools/dump-profile.mjs` 与
-  `~/.dsh/verify-overrides.sh` 已改成前缀扫描。
+  已从对应 profile 的 agent preset 配置中移除这条过时条目。
+- `dsh` 内部 `dump-config-<hash>.js` 的文件名会随版本变化。
+  任何硬编码该 hash 的检查脚本都会失效。应从实际安装中定位配置导出入口，并按稳定前缀扫描。仓库不包含本机 profile 转储工具。
 
 ## 已知非问题
 
@@ -138,29 +159,32 @@ for(const p of b.dsh.profile.bundles){
 
 ## 回滚
 
+先设置安装根目录与要恢复的版本目录，再切回该版本：
+
 ```bash
-cd "$HOME/Applications/DSH Desktop"
-ln -s 0.2.1-rc.5-official current.new && mv -Tf current.new current
+cd "$DSH_INSTALL_ROOT"
+ln -s "$PREVIOUS_VERSION" current.new && mv -Tf current.new current
 ```
 
-回滚后记得把 `~/.dsh/verify-overrides.sh` 的 `O3_PATCHED` 改回旧版 hash，
-否则自检会误报 DRIFT。
+若安装环境会校验本地补丁覆盖，需同时恢复与上一版本匹配的校验清单。不要将本机覆盖清单或绝对路径提交到仓库。
 
 ## 工具链自身也要跟着上游走
 
-本仓库是上游 `macOS-Terminal/deepseek-harness-desktop-linux` 的克隆 + 本地增强。
+本仓库 fork 自 [`macOS-Terminal/deepseek-harness-desktop-linux`](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，并在其 Linux 移植工具链上维护 DSH Desktop 修复。
 **上游升版时改的往往正是你正在踩的坑**（补丁锚点、原生包版本、脚本参数），
 所以「应用没新版」不等于「不用同步」：
 
 ```bash
-./upgrade-dsh.sh --check     # 同时报：应用版本 + 工具链是否落后 origin/main
+./upgrade-dsh.sh --check     # 同时报：应用版本 + 移植工具链上游更新状态
 ```
+
+fork clone 将 `origin` 指向个人仓库，`upstream` 指向参考仓库。升级脚本优先检查 `upstream/main`；没有该 remote 时回退到 `origin/main`。其他 remote 名可通过 `DSH_UPSTREAM_REMOTE` 指定。
 
 跟进方式（别把本地增强覆盖掉）：
 
 ```bash
-cd ~/项目/deepseek-harness-desktop-linux
-git fetch origin && git merge origin/main
+cd dsh-desktop-linux-port
+git fetch upstream && git merge upstream/main
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
@@ -183,7 +207,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 | 安装脚本可重复执行 | `install-image-worker.sh` 里有 `.sharp-native-backup` 分支与 PNG 自检 |
 | O3/O4 重放 | `upgrade-dsh.sh` 第 6 步存在 |
 
-> 上游新加的 `scripts/*`（`assemble-tree.sh` / `build-electron-pkg.sh` / `verify-launch.py`）暂存仍写死 `/tmp`。本机 `/tmp` 是 tmpfs，要拿它们真跑之前先改成仓库同盘目录，跟 `build-linux-ready-archive.sh` 一个修法。
+> 部分上游脚本会把暂存数据写入 `/tmp`。若系统将 `/tmp` 挂载为 tmpfs，运行大体积构建前先改到仓库所在磁盘上的临时目录。
 
 > 本地比上游强的两处（上游目前没有）：**image-worker 句柄租约**（修多图并发误报）与
 > **`upgrade-dsh.sh` 一条命令升级**。若哪天回上游 PR，这两项是主要增量。
@@ -193,7 +217,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 ```bash
 cd "$PORT_ROOT"
-git fetch origin && git merge origin/main
+git fetch upstream && git merge upstream/main
 python3 -m unittest discover -s tests -p "test_*.py"
 bash -n upgrade-dsh.sh build-packages.sh scripts/apply-patches.sh scripts/apply-desktop-repairs.sh
 python3 scripts/sync-repair-skill.py
@@ -219,4 +243,3 @@ skill 资产由 `scripts/sync-repair-skill.py` 固定映射同步到 `~/.dsh/ski
 回滚：资源树仅从升级前保存的 disposable 快照恢复；不切换 `current`。skill overlay 若需撤回，先确认备份代次，再执行 `python3 scripts/sync-repair-skill.py --rollback 1`，然后运行该代资产的回归。`--check` 比较当前工作树和已安装资产：源也回退到同一代时应通过，旧资产对最新源会按预期报告漂移。同步器最多保留两代备份。
 
 真实托盘菜单点击、OS 会话结束信号与 GUI 清理顺序尚需在实际桌面手工验收；自动测试只证明 bundle 控制流、取消时零 relaunch、清理重入保护、资源清单及工具链门禁。
-

@@ -280,6 +280,9 @@ apply_or_die() {
 }
 
 apply_or_die "patch-main"       python3 "$P/patch-main.py"       "$MAIN_JS"
+install -m 0644 "$B/diagnostics-src/dsh-diagnostics.cjs" "$OUT_TREE/resources/app/lib/dsh-diagnostics.cjs" || fail "诊断模块复制失败"
+apply_or_die "patch-diagnostics" python3 "$P/patch-diagnostics.py" "$MAIN_JS"
+python3 "$P/patch-diagnostics.py" "$MAIN_JS" --check >/dev/null || fail "诊断补丁校验失败"
 apply_or_die "patch-titlebar"   python3 "$P/patch-titlebar.py"   "$MAIN_JS"
 apply_or_die "patch-mac-chrome" python3 "$P/patch-mac-chrome.py" "$OUT_TREE/resources/app"
 # 以下三个静默写入，被 mac-chrome 内置，跑一遍确保幂等
@@ -342,8 +345,13 @@ done
 
 # ── 7. 冒烟测试 ──────────────────────────────────────────────────────────
 say "7/8 冒烟测试"
-"$B/trim-app-tree.sh" "$OUT_TREE" >/dev/null 2>&1
+"$B/trim-app-tree.sh" "$OUT_TREE" >/dev/null 2>&1 || fail "静态 import 自检或裁剪失败"
 info "静态 import 自检与裁剪完成"
+python3 "$P/patch-quit-lifecycle.py" "$MAIN_JS" --check >/dev/null || fail "退出生命周期补丁校验失败"
+python3 "$P/patch-diagnostics.py" "$MAIN_JS" --check >/dev/null || fail "诊断补丁校验失败"
+node --check "$MAIN_JS" >/dev/null || fail "最终 main.js 语法检查失败"
+python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 || fail "Linux资源清单生成失败"
+python3 "$B/scripts/runtime-manifest.py" "$OUT_TREE/resources" --arch x64 --check || fail "Linux资源清单校验失败"
 
 NODE_BIN="$OUT_TREE/resources/runtime/primary-runtime/dependencies/node/bin/node"
 SMOKE_UD="$(mktemp -d)"

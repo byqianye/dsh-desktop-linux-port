@@ -1,0 +1,11 @@
+ts	phase	decision	why	evidence	result
+2026-12-02T09:18:00+08:00	scope	隔离修复且不切换安装	用户确认交付补丁与skill	docs/DESKTOP-REPAIR-PLAN.md	进行中
+2026-12-02T09:18:00+08:00	baseline	保留27项基线	旧重启测试需变更业务预期	python3 -m unittest discover -s tests -p test_*.py	27/27通过
+2026-12-02T09:18:00+08:00	delegation	由lead接管两个未执行任务	子代理run_code入口被拦截	task-1/task-2	未改文件，停用子执行器
+2026-12-02T09:18:00+08:00	lifecycle	重启意图在确认成功和清理后消费	取消时零relaunch，清理重入仍拦截	tests/quit-lifecycle-runtime.cjs	10项测试通过
+2026-12-02T17:58:53+08:00	manifest	最终资源改写后生成Linux派生清单	上游原始字节保留且二次重放必须幂等	evidence/real-resource-validation.log	32351条目与负向门禁通过
+2026-12-02T17:58:53+08:00	diagnostics	只持久化预设事件码	避免原始配置URL和异常参数进入日志	tests/diagnostics-runtime.cjs	权限轮转事件上限及I/O失败回归通过
+2026-12-02T17:58:53+08:00	skill	资产并入既有移植模块且保留两代回滚	F9/F10身份和生效源保持	evidence/skill-asset-tests.log; evidence/skill-sync.log	25项通过与16资产同步校验通过
+2026-12-02T17:58:53+08:00	verification	通用模板评分与行为回归分开报告	既有路由型skill不按百行顶层模板扩写	evidence/skill-validator.json; evidence/skill-quality.json	validator与quality非零结果保留
+2026-12-02T17:58:53+08:00	cleanup	删除验证树后再次完整回归	产物与运行环境双闭环	evidence/cleanup.json; evidence/post-cleanup-tests.log	51项通过; df净增5.74MiB
+2026-12-02T17:58:53+08:00	delivery	交付未提交工作树和生效skill	确认范围不含替换现用安装	docs/DESKTOP-REPAIR-REPORT.md	完成；真实GUI和完整发行构建限制单列

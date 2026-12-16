@@ -30,7 +30,7 @@ const optionsObj=balanced('tray = new DesktopTray({','托盘构造实参');
 
 function harness(messages){
   const calls=[];
-  const state={template:null,menu:null,quitting:false};
+  const state={template:null,menu:null,quitting:false,restartAfterQuit:false};
   const Menu={buildFromTemplate:(t)=>{state.template=t;return t;}};
   const Tray=class{ on(){} setToolTip(){} setContextMenu(t){state.menu=t;} destroy(){calls.push('destroy');} };
   const nativeImage={createFromPath:()=>({})};
@@ -42,6 +42,7 @@ function harness(messages){
     focusPrimaryWindow(){calls.push('focus');},
     currentDesktopLocale:()=>({messages}),
     quitting:false,
+    restartAfterQuit:false,
     skipQuitConfirmation:false,
     quitWithoutConfirmation(){context.skipQuitConfirmation=true;app.quit();},
   };
@@ -62,10 +63,11 @@ for(const [name,messages,expected] of [['zh',zh,'重启 DeepSeek Harness'],['en'
   assert.equal(t[0].label,messages.openApplication,name+': 打开项');
   assert.equal(t[2].label,expected,name+': 重启项文案');
   assert.equal(t[3].label,messages.quitApplication,name+': 退出项');
-  // 点"重启"：必须 relaunch 一次并跳过退出确认
+  // 重启先进入普通 quit 确认；此时不得安排 relaunch 或跳过确认
   t[2].click();
-  assert.deepEqual(h.calls,['relaunch','quit'],name+': 点击重启后的调用序列');
-  assert.equal(h.context.skipQuitConfirmation,true,name+': 重启必须跳过退出确认');
+  assert.deepEqual(h.calls,['quit'],name+': 重启点击只发起普通退出确认流程');
+  assert.equal(h.context.skipQuitConfirmation,false,name+': 重启不得跳过退出确认');
+  assert.equal(h.context.restartAfterQuit,true,name+': 重启意图等待确认后的清理阶段');
   // 已在退出流程中再点，不得再拉一次进程
   h.calls.length=0;h.context.quitting=true;t[2].click();
   assert.deepEqual(h.calls,[],name+': quitting 状态下重启应无动作');

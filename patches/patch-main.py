@@ -77,7 +77,7 @@ TRAY_OPTIONS_NEW = (
 )
 
 
-def apply_tray_restart(src):
+def _apply_legacy_tray_restart(src):
     """Add the restart entry to the tray menu.
 
     Returns (text, status): 'applied', 'present' (already patched, so a re-run
@@ -90,6 +90,37 @@ def apply_tray_restart(src):
     if menu_hits != 1 or options_hits != 1:
         return src, 'missing: 托盘锚点命中 %d 处菜单 / %d 处构造参数（各需 1 处）' % (menu_hits, options_hits)
     return src.replace(TRAY_MENU_OLD, TRAY_MENU_NEW).replace(TRAY_OPTIONS_OLD, TRAY_OPTIONS_NEW), 'applied'
+
+
+
+def apply_no_tray_close(src):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('quit_lifecycle', Path(__file__).with_name('patch-quit-lifecycle.py'))
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
+    old, new = lifecycle.OLD_CLOSE, lifecycle.NEW_CLOSE
+    if src.count(new) == 1:
+        return src, 'present'
+    if src.count(old) != 1:
+        return src, 'missing: no-tray close anchor drift'
+    return src.replace(old, new), 'applied'
+
+
+def apply_tray_restart(src):
+    import importlib.util
+    from pathlib import Path
+    patched, status = _apply_legacy_tray_restart(src)
+    if status.startswith('missing'):
+        return src, status
+    spec = importlib.util.spec_from_file_location('quit_lifecycle', Path(__file__).with_name('patch-quit-lifecycle.py'))
+    lifecycle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifecycle)
+    try:
+        patched, lifecycle_status = lifecycle.transform(patched)
+    except ValueError as error:
+        return src, 'missing: ' + str(error)
+    return patched, 'present' if patched == src else 'applied'
 
 
 def main() -> int:
@@ -305,7 +336,7 @@ def main() -> int:
     else:
         done.append('托盘重启项（重启 / Relaunch）' + ('（已存在，跳过）' if tray_status == 'present' else ''))
 
-    if src != orig:
+    if src != orig and not missing:
         open(path, 'w', encoding='utf8').write(src)
 
     print(f'== {path}')

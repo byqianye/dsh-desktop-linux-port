@@ -187,4 +187,36 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 > 本地比上游强的两处（上游目前没有）：**image-worker 句柄租约**（修多图并发误报）与
 > **`upgrade-dsh.sh` 一条命令升级**。若哪天回上游 PR，这两项是主要增量。
+## DSH Desktop rc.5 修复层的升级门
+
+每次合并上游或重建 rc.5 资源后，先在隔离树重放修复，再执行回归；不对 current 或用户数据做试跑。升级流水线中的 `patch-main.py --tray-restart-only` 同时调用生命周期变换，诊断模块随后安装，最终裁剪完成后必须通过生命周期/诊断检查、`node --check` 和 Linux 清单生成及复核。四种包格式各自在最终资源改写之后生成清单。
+
+```bash
+cd "$PORT_ROOT"
+git fetch origin && git merge origin/main
+python3 -m unittest discover -s tests -p "test_*.py"
+bash -n upgrade-dsh.sh build-packages.sh scripts/apply-patches.sh scripts/apply-desktop-repairs.sh
+python3 scripts/sync-repair-skill.py
+python3 scripts/sync-repair-skill.py --check
+```
+
+对刚抽取的可丢弃 `resources` 树执行 skill overlay；先定义真实路径和目标架构：
+
+```bash
+PORT_ROOT="/path/to/dsh-linux-repair"
+RESOURCES="/path/to/disposable/resources"
+ARCH=x64                         # arm64 目标写 arm64
+ASSETS="$HOME/.dsh/skills/portable-tauri-app-install/modules/port-macos-to-linux/assets/dsh-desktop-linux"
+bash "$ASSETS/apply-repairs.sh" "$RESOURCES" "$ARCH"
+DSH_TEST_MAIN="$RESOURCES/app/lib/main.js" python3 -m unittest discover -s "$ASSETS/tests" -p "test_*.py"
+python3 "$ASSETS/scripts/runtime-manifest.py" "$RESOURCES" --arch "$ARCH" --check
+```
+
+重放先在内存中验证托盘、生命周期、诊断锚点及 JavaScript 语法，再精确清理目标已被裁剪的 npm/npx/corepack 标准 shim，然后对完整资源树做只读清单预检；锚点漂移或未知悬空链接会以非零状态停止，payload 写入发生在预检通过后。清理只作用于名字和链接目标均匹配的三条标准入口，其他悬空链接保留并由清单报错。成功后重跑同一命令应为幂等；确认上游 `desktop-runtime.json` 原始字节仍等于 `desktop-runtime.upstream.json`，派生 Linux 元数据与 `linux-port-manifest.json` 则应通过 `--check`。
+
+skill 资产由 `scripts/sync-repair-skill.py` 固定映射同步到 `~/.dsh/skills/portable-tauri-app-install`；`--check` 校验文件哈希、模式和 `DSH-LOCAL.json`。原 `modules/port-macos-to-linux/UPSTREAM.json` 保持原样，本地来源摘要与 overlay 文件哈希只写在资产目录的 `DSH-LOCAL.json`。遇到漂移先修正并复测工具链，再同步；不可通过放宽锚点检查继续构建。
+
+回滚：资源树仅从升级前保存的 disposable 快照恢复；不切换 `current`。skill overlay 若需撤回，先确认备份代次，再执行 `python3 scripts/sync-repair-skill.py --rollback 1`，然后运行该代资产的回归。`--check` 比较当前工作树和已安装资产：源也回退到同一代时应通过，旧资产对最新源会按预期报告漂移。同步器最多保留两代备份。
+
+真实托盘菜单点击、OS 会话结束信号与 GUI 清理顺序尚需在实际桌面手工验收；自动测试只证明 bundle 控制流、取消时零 relaunch、清理重入保护、资源清单及工具链门禁。
 

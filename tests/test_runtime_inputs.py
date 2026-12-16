@@ -57,7 +57,7 @@ class RuntimeInputsTests(unittest.TestCase):
         self.resources = self.root / 'DeepSeek Harness.app/Contents/Resources'
         self.official_primary = self.resources / 'runtime/primary-runtime'
         self.runtime = {
-            'desktopVersion': '0.3.0-rc.1', 'platform': 'darwin', 'arch': 'arm64',
+            'desktopVersion': '0.3.0-rc.3', 'platform': 'darwin', 'arch': 'arm64',
             'python': '3.12.14', 'node': '24.22.3', 'pnpm': '11.28.5',
             'pythonPackages': {'pypdf': '6.21.4'},
         }
@@ -113,7 +113,7 @@ class RuntimeInputsTests(unittest.TestCase):
         result = self.run_cli('inspect-release', '--resources', self.resources)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {
-            'desktop': '0.3.0-rc.1', 'electron': '44.11.5', 'node': '24.22.3',
+            'desktop': '0.3.0-rc.3', 'electron': '44.11.5', 'node': '24.22.3',
             'python': '3.12.14', 'pnpm': '11.28.5',
         })
 
@@ -184,11 +184,11 @@ class RuntimeInputsTests(unittest.TestCase):
         target = self.root / 'target-primary'
         result = self.run_cli('prepare-runtime', '--official-primary', self.official_primary,
                               '--linux-primary', linux, '--target', target,
-                              '--node-archive', archive, '--app-version', '0.3.0-rc.1', '--arch', 'x64')
+                              '--node-archive', archive, '--app-version', '0.3.0-rc.3', '--arch', 'x64')
         self.assertEqual(result.returncode, 0, result.stderr)
         updated = json.loads((target / 'runtime.json').read_text())
         self.assertEqual((updated['desktopVersion'], updated['platform'], updated['arch']),
-                         ('0.3.0-rc.1', 'linux', 'x64'))
+                         ('0.3.0-rc.3', 'linux', 'x64'))
         self.assertEqual(updated['node'], '24.22.3')
         self.assertEqual(updated['pythonPackages']['pypdf'], '6.21.4')
         site = target / 'dependencies/python/lib/python3.12/site-packages'
@@ -207,7 +207,7 @@ class RuntimeInputsTests(unittest.TestCase):
         node_archive(archive)
         result = self.run_cli('prepare-runtime', '--official-primary', self.official_primary,
                               '--linux-primary', linux, '--target', self.root / 'target-primary',
-                              '--node-archive', archive, '--app-version', '0.3.0-rc.1', '--arch', 'x64')
+                              '--node-archive', archive, '--app-version', '0.3.0-rc.3', '--arch', 'x64')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('python version mismatch', result.stderr.lower())
 
@@ -220,7 +220,7 @@ class RuntimeInputsTests(unittest.TestCase):
         node_archive(archive)
         result = self.run_cli('prepare-runtime', '--official-primary', self.official_primary,
                               '--linux-primary', linux, '--target', self.root / 'target-primary',
-                              '--node-archive', archive, '--app-version', '0.3.0-rc.1', '--arch', 'x64')
+                              '--node-archive', archive, '--app-version', '0.3.0-rc.3', '--arch', 'x64')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('pnpm version mismatch', result.stderr.lower())
 

@@ -40,11 +40,19 @@ git fetch upstream
 
 `--build-only` 在生命周期、诊断、语法和资源清单校验后退出，不执行启动验证。启动验证通常另行运行 `python3 scripts/smoke-tree.py <产物目录> --work work`，但必须先确认没有未解决的补丁锚点。**构建与清单通过不等于本机覆盖已通过验证**：
 
-### 0.3.0-rc.1 本轮状态（截至 2026-12-14）
+### 0.3.0-rc.3 本轮状态（截至 2026-12-16）
 
-`--rebuild --build-only` 已生成 `out-0.3.0-rc.1/`，34,596 项 Linux 资源清单生成与复核通过；严格锚点适配器已重放 O3 `hide-model-scaffold-tags`，O4 补丁也通过重放。随后对产物副本执行隔离启动冒烟，HTTP 页面返回 200（50,365 字节）。
+使用官方滚动地址 `https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg`。响应文件名为 `deepseek-harness-0.3.0-rc.3-mac-arm64.dmg`，大小 287,408,636 字节，SHA-256 `f857a6553134b2a7936044b5283e80099a8640bc3c201f061efaa09c5353eda5`。载荷元数据为 Electron 44.11.5、Node 24.22.3、Python 3.12.14、pnpm 11.28.5。
 
-本轮**没有安装或切换** `~/Applications/DSH Desktop/current`，也没有完成桌面 GUI、账号、模型请求或用户插件人工验收；`current` 仍指向 `0.2.2-rc.5-official.rebuild-20261208`。隔离冒烟仅证明构建树可启动并提供页面，不能替代上述验收。
+执行 `bash ./upgrade-dsh.sh --dmg ./others/dsh-latest-macos-arm64.dmg` 成功：Linux x86_64 资源清单 34,636 项生成与复核通过；Linux 原生包架构核验通过；O3 `hide-model-scaffold-tags` 按 rc.3 结构适配重放，O4 补丁和 O7 托盘重启标记通过；图片隔离回归（含 24 个不同源并发）通过。`python3 -m unittest discover -s tests -p 'test_*.py' -v` 为 94 项通过。
+
+产物已安装到 `~/Applications/DSH Desktop/0.3.0-rc.3-official`（约 1.4 GiB），安装副本再次通过 34,636 项资源清单检查；`current` 已原子切换至新目录，旧 `0.3.0-rc.1-official` 目录保留。安装后隔离启动冒烟返回 HTTP 200（50,365 字节）。构建脚本输出的回滚目标为 `0.3.0-rc.1-official`。
+
+本轮没有进行桌面 GUI、真实账号、模型请求或用户插件人工验收；启动新 GUI 后仍需做人工复验。冒烟仅使用独立 HOME/DSH_HOME/userData，不读取本机配置或用户插件。
+
+#### 0.3.0-rc.1 历史验证（截至 2026-12-14）
+
+此前的 rc.1 build-only 记录为 34,596 项资源清单、O3/O4 覆盖重放和构建树隔离 HTTP 200；当时尚未安装或切换 `current`。该历史状态不代表当前安装版本。
 
 若 O3/O4 锚点漂移，`--build-only` 仍可生成供检查的构建树，但普通升级与 `--keep` 都会在启动冒烟、复制或切换前失败关闭；`--keep` 不是跳过安装复制的选项。不要忽略告警或强行应用旧覆盖；保留现有安装与 profile 数据不变。
 

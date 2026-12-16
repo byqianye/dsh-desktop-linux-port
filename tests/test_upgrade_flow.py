@@ -45,6 +45,15 @@ class UpgradeFlowTests(unittest.TestCase):
         self.assertIn('[ "$REBUILD" = 0 ]', guard)
         self.assertIn('exit 2', guard)
 
+    def test_keep_does_not_change_live_desktop_or_override_registration(self):
+        source = SCRIPT.read_text()
+        desktop = source[source.index('say "8b/8 刷新桌面项'):source.index('# 越层改动登记值')]
+        overrides = source[source.index('# 越层改动登记值'):source.index('info "重启应用生效：')]
+        self.assertIn('if [ "$SWITCH" = 1 ]; then', desktop)
+        self.assertIn('--keep：current 未切换，不刷新桌面项', desktop)
+        self.assertIn('if [ "$SWITCH" = 1 ] && [ -f "$HOME/.dsh/verify-overrides.sh" ]; then', overrides)
+        self.assertIn('--keep：current 未切换，跳过活动安装的覆盖登记更新', overrides)
+
     def test_same_version_install_preserves_running_directory(self):
         source = SCRIPT.read_text()
         block = source[source.index('TARGET="$APPS/'):source.index('# 桌面项/启动器')]

@@ -10,13 +10,13 @@
 
 本仓库 fork 自 [`macOS-Terminal/deepseek-harness-desktop-linux`](https://github.com/macOS-Terminal/deepseek-harness-desktop-linux)，上游由 [macOS-Terminal](https://github.com/macOS-Terminal) 维护；本仓库由 [@byqianye](https://github.com/byqianye) 维护。此项目保留上游 Git 历史，并在其 Linux 移植工具链上维护 DSH Desktop 修复；它不是 DeepSeek 官方 Linux 发行版。
 
-针对 DSH Desktop `0.3.0-rc.1`，本轮已完成 Linux x86_64 build-only 构建、34,596 项资源清单复核、O3/O4 覆盖重放，以及构建树副本的隔离 HTTP 200 启动冒烟。本轮未安装或切换 `current`，也未完成人工 GUI、真实账号、模型请求和用户插件验收；当前安装仍为 `0.2.2-rc.5`。这些检查不代表发行包、多架构或真实业务流程已验收。详细边界见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md) 和 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
+针对 DSH Desktop `0.3.0-rc.3`，本轮已完成 Linux x86_64 重建与安装、34,636 项资源清单复核、O3/O4 覆盖重放、94 项回归，以及安装后隔离 HTTP 200 启动冒烟。`~/Applications/DSH Desktop/current` 已切换到 `0.3.0-rc.3-official`，旧 `0.3.0-rc.1-official` 目录保留作回滚。尚未完成人工 GUI、真实账号、模型请求和用户插件验收；这些检查也不代表发行包、多架构或真实业务流程已验收。详细边界见 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md) 和 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
 
 ### 0.2.2-rc.5 历史验证
 
 当时的工具链回归、Linux x86_64 应用树、32,283 项资源清单、隔离 HTTP、Wayland 主窗口及四种模式菜单曾通过验证；发行格式打包、arm64 和真实账号联调未验证。历史输入和证据边界见 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
 
-> 下文“准备与手工重建”章节保留早期 0.2.2-rc.1/rc.5 的历史示例，其中固定的 Electron、Node、Python 版本和缓存路径不是 0.3.0-rc.1 的当前输入清单。当前升级流程会从 DMG 元数据读取版本并逐项验证缓存；请以 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md) 为准。
+> 下文“准备与手工重建”章节保留早期 0.2.2-rc.1/rc.5 的历史示例，其中固定的 Electron、Node、Python 版本和缓存路径不是 0.3.0-rc.3 的当前输入清单。当前升级流程会从 DMG 元数据读取版本并逐项验证缓存；请以 [`docs/UPGRADE-FLOW.md`](docs/UPGRADE-FLOW.md) 为准。
 ## 快速开始（只装到本机，不产安装包）
 
 ```bash

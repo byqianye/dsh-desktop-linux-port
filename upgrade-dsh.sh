@@ -299,8 +299,8 @@ for patchfile in hide-model-scaffold-tags run-code-unknown-tool; do
     ok "$patchfile 已在位（幂等）"
   elif [ "$patchfile" = "hide-model-scaffold-tags" ] &&
        python3 "$P/patch-hide-model-scaffold-tags.py" \
-         "$DSH_ROOT/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js"; then
-    ok "$patchfile 已按 DSH 0.3.0-rc.1 结构适配重放"
+         "$DSH_ROOT/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js" "$NEW_VER"; then
+    ok "$patchfile 已按 DSH $NEW_VER 结构适配重放"
   else
     info "!! $patchfile 锚点漂移，需人工适配（见 ~/.dsh/profiles/desktop/OVERRIDE-MANIFEST.md）"
     O3O4_NEEDS_WORK=1
@@ -356,16 +356,20 @@ fi
 # 桌面项/启动器的版本号是手写描述，不会跟 current 软链走。不刷新的话，任务栏与
 # 跳转列表会一直自称升级前的版本 —— 而它看上去像"没升级成功"。
 say "8b/8 刷新桌面项与启动器版本号"
-if [ -x "$B/refresh-desktop-entry.sh" ]; then
-  "$B/refresh-desktop-entry.sh" "$NEW_VER" 2>&1 | sed 's/^/  /'
+if [ "$SWITCH" = 1 ]; then
+  if [ -x "$B/refresh-desktop-entry.sh" ]; then
+    "$B/refresh-desktop-entry.sh" "$NEW_VER" 2>&1 | sed 's/^/  /'
+  else
+    info "跳过（refresh-desktop-entry.sh 不存在）"
+  fi
 else
-  info "跳过（refresh-desktop-entry.sh 不存在）"
+  info "--keep：current 未切换，不刷新桌面项或启动器版本号"
 fi
 
-# 越层改动登记值随构建变化，更新后自检才不会误报
+# 越层改动登记值随构建变化，更新后自检才不会误报。
+# --keep 安装尚未激活，不能把登记指向未激活的构建树。
 say "收尾：更新越层改动登记"
-if [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
-  TS="$(date +%Y%m%dT%H%M%S)"
+if [ "$SWITCH" = 1 ] && [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
   CHAT="$TARGET/resources/app/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js"
   if [ -f "$CHAT" ]; then
     NEW_HASH="$(sha256sum "$CHAT" | cut -d' ' -f1)"
@@ -373,6 +377,8 @@ if [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
     info "O3_PATCHED 已更新为 $NEW_HASH"
   fi
   bash "$HOME/.dsh/verify-overrides.sh" 2>&1 | sed 's/^/  /'
+elif [ "$SWITCH" = 0 ] && [ -f "$HOME/.dsh/verify-overrides.sh" ]; then
+  info "--keep：current 未切换，跳过活动安装的覆盖登记更新"
 fi
 
 printf '\n\033[1m完成：%s → %s\033[0m\n' "${CUR_VER:-（全新）}" "$NEW_VER"

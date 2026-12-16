@@ -6,7 +6,7 @@
 
 ## 当前验证状态
 
-本轮 **0.3.0-rc.1** 状态（截至 2026-12-14）：Linux x86_64 `--rebuild --build-only` 构建完成，资源清单 **34,596 项**生成与复核通过；严格锚点适配器重放 O3 `hide-model-scaffold-tags`，O4 补丁也通过重放。对构建树副本执行的隔离启动冒烟返回 HTTP 200（50,365 字节）；本轮回归现为 **92 项通过**，并覆盖 prerelease 数字标识符的 SemVer 顺序。**本轮未安装、未切换 `current`，也未做桌面 GUI/账号人工验收**；`current` 仍指向 `0.2.2-rc.5-official.rebuild-20261208`。因此这证明了构建树可启动并提供页面，不代表真实账号、模型请求、用户插件或桌面交互已验收。下方 2026-12-08 表格是 **0.2.2-rc.5 的历史验证快照**。
+本轮 **0.3.0-rc.3** 状态（截至 2026-12-16）：由官方滚动 DMG（`deepseek-harness-0.3.0-rc.3-mac-arm64.dmg`，287,408,636 字节，SHA-256 `f857a6553134b2a7936044b5283e80099a8640bc3c201f061efaa09c5353eda5`）重建并安装到 Linux x86_64；34,636 项资源清单生成、安装后复核均通过，回归 **94 项通过**，图片链路和隔离启动冒烟通过（HTTP 200，50,365 字节）。`~/Applications/DSH Desktop/current` 已原子切换到 `0.3.0-rc.3-official`，原 `0.3.0-rc.1-official` 安装目录保留作回滚。**本轮没有进行桌面 GUI、真实账号、模型请求或用户插件人工验收**；下次启动才会使用新目录。下方 2026-12-08 表格是 **0.2.2-rc.5 的历史验证快照**。
 
 历史验证快照：**2026-12-08，Asia/Shanghai**；当时产品版本为 **0.2.2-rc.5**。
 
@@ -93,7 +93,7 @@ ln -s "$OLD_LINK" "current.rollback.$$" && mv -Tf "current.rollback.$$" current
 python3 -m unittest discover -s tests -p 'test_*.py'
 bash -n upgrade-dsh.sh build-packages.sh scripts/apply-patches.sh scripts/apply-desktop-repairs.sh
 ./upgrade-dsh.sh --rebuild --build-only
-TARGET=out-0.3.0-rc.1
+TARGET=out-0.3.0-rc.3
 python3 scripts/runtime-manifest.py "$TARGET/resources" --arch x64 --check
 python3 scripts/smoke-tree.py "$TARGET" --work work
 ```
@@ -114,7 +114,7 @@ python3 scripts/smoke-tree.py "$TARGET" --work work
 ## 文档导航
 
 - [升级流程与上游同步规则](docs/UPGRADE-FLOW.md)
-- [0.3.0-rc.1 验证记录与历史边界](docs/VALIDATION.md)
+- [0.3.0-rc.3 验证记录与历史边界](docs/VALIDATION.md)
 - [从零准备构建输入与重建](docs/AGENT_PROMPT_REBUILD.md)
 - [历史变更记录](docs/CHANGELOG.md)
 - `docs/ARTIFACTS.md`：旧 rc.3 包清单，仅供历史参考。

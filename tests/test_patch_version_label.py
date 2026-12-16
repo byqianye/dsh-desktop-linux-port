@@ -25,13 +25,13 @@ class PatchVersionLabelTests(unittest.TestCase):
 
     def test_patches_030_current_version_component_only(self):
         app, client = self.make_app(
-            "function CurrentVersionRow(){const version=`0.3.0-rc.1`;return t(`general.currentVersion`,{version})}"
+            "function CurrentVersionRow(){const version=`0.3.0-rc.3`;return t(`general.currentVersion`,{version})}"
             "function DeveloperToolsRow(){}"
         )
         result = self.run_patch(app, "20261213T231500Z")
         self.assertEqual(result.returncode, 0, result.stderr)
         updated = client.read_text(encoding="utf8")
-        self.assertIn("const version=`0.3.0-rc.1+linux.20261213T231500Z`", updated)
+        self.assertIn("const version=`0.3.0-rc.3+linux.20261213T231500Z`", updated)
         self.assertIn("t(`general.currentVersion`,{version})", updated)
         self.assertIn("function DeveloperToolsRow", updated)
 

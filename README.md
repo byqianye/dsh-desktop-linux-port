@@ -10,6 +10,8 @@
 |---|---|
 | Latest locally verified upstream app | `0.3.0-rc.3` |
 | Verification date | December 16, 2026 (Asia/Shanghai) |
+| Latest official DMG check | December 17, 2026; the rolling URL still identifies `0.3.0-rc.3` (Last-Modified December 16) |
+| Maintained fork branch | `main` |
 | Source payload | Official macOS arm64 DMG |
 | Payload runtimes | Electron `44.11.5`, Node.js `24.22.3`, Python `3.12.14`, pnpm `11.28.5` |
 | Verified target | Linux x86_64, including isolated startup and installation/current switch |

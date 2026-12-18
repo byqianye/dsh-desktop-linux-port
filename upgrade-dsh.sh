@@ -59,10 +59,13 @@ if [ "$MODE" = check ] && { [ "$REBUILD" = 1 ] || [ "$BUILD_ONLY" = 1 ]; }; then
   fail "--check 与 --rebuild/--build-only 冲突"
 fi
 
-mkdir -p "$DL" "$OTHERS" "$WORKTREE"
-
 # ── 1. 取 dmg 并确认版本 ──────────────────────────────────────────────────
 say "1/8 获取官方 dmg"
+
+cached_dmg_version() {
+  [ -f "$1" ] || return 1
+  7z l "$1" 2>/dev/null | sed -nE 's/.*DeepSeek Harness ([0-9A-Za-z._-]+)-arm64\/?$/\1/p' | tail -1
+}
 
 if [ -n "$DMG_SRC" ]; then
   DMG="$DMG_SRC"
@@ -70,31 +73,40 @@ if [ -n "$DMG_SRC" ]; then
   [ -f "$DMG" ] || fail "dmg 不存在: $DMG"
 else
   DMG="$OTHERS/dsh-latest-macos-arm64.dmg"
-  # 版号判定优先看 content-disposition 的文件名：dsh-latest 是滚动链接，
-  # 它的 content-length 会变，但只有拿到它才能判断"要不要下载"；而 --check 不需要
-  # 下载，只需要版号 —— 文件名里就写着 deepseek-harness-<ver>-mac-arm64.dmg。
-  # 旧逻辑只比 content-length，host 不给（走代理/被拦）时退回解本地旧 dmg 读版号，
-  # 于是永远报「旧 dmg 的版号 == 已装版号」= 永远"已是最新"（0.2.2-rc.1→rc.2 就漏报过）。
-  HDRS="$(curl -sIL --max-time 30 "$DMG_URL")"
-  remote_len="$(printf '%s' "$HDRS" | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)"
-  remote_ver="$(printf '%s' "$HDRS" | tr -d '\r' |
+  HDRS="$(curl -sSIL --max-time 30 "$DMG_URL")"
+  header_rc=$?
+  remote_status="$(printf '%s\n' "$HDRS" | tr -d '\r' | awk 'tolower($1) ~ /^http/ {code=$2} END{print code}')"
+  remote_len="$(printf '%s\n' "$HDRS" | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)"
+  remote_ver="$(printf '%s\n' "$HDRS" | tr -d '\r' |
     sed -nE 's/.*filename="?deepseek-harness-([0-9A-Za-z._-]+)-mac-arm64\.dmg"?.*/\1/p' | tail -1)"
+  remote_valid=0
+  if [ "$header_rc" = 0 ] && [[ "$remote_status" =~ ^2[0-9][0-9]$ ]] && [ -n "$remote_ver" ]; then
+    remote_valid=1
+  fi
   local_len=0
-  [ -f "$DMG" ] && local_len="$(stat -c%s "$DMG")"
+  cached_ver=""
+  if [ "$MODE" != check ] && [ -f "$DMG" ]; then
+    local_len="$(stat -c%s "$DMG")"
+    cached_ver="$(cached_dmg_version "$DMG" || true)"
+  fi
 
-  if [ -n "$remote_len" ] && [ "$remote_len" = "$local_len" ]; then
-    info "本地 dmg 已是官方当前版本（${local_len} 字节），跳过下载"
-    [ -z "$remote_ver" ] || info "远端版号: $remote_ver"
-  elif [ "$MODE" = check ] && [ -f "$DMG" ]; then
-    # --check 不下载，只比版号。远端版号拿得到就以它为准。
-    if [ -n "$remote_ver" ]; then
-      info "远端版号: $remote_ver（本地 dmg ${local_len} 字节 / 远端 ${remote_len:-未知}）"
-      REMOTE_ONLY_VER="$remote_ver"
-    else
-      info "无法确认远端版号（离线或被墙？），改用本地 dmg 比对版本"
-    fi
+  if [ "$MODE" = check ] && [ "$remote_valid" = 1 ]; then
+    # --check is a metadata-only operation: compare the official filename version,
+    # never download/extract or infer upstream freshness from an old local cache.
+    info "远端版号: $remote_ver（远端 ${remote_len:-未知} 字节；未下载或检查本地 dmg）"
+    REMOTE_ONLY_VER="$remote_ver"
+  elif [ "$MODE" = check ]; then
+    fail "无法确认官方远端版本（HTTP ${remote_status:-未知}，curl 退出 $header_rc）；未使用本地缓存推断最新版本"
+  elif [ "$remote_valid" = 1 ] && [ -f "$DMG" ] &&
+       [ -n "$remote_len" ] && [ "$remote_len" = "$local_len" ] &&
+       [ "$cached_ver" = "$remote_ver" ]; then
+    info "本地 dmg 版本与官方一致（$remote_ver，${local_len} 字节），跳过下载"
+  elif [ "$remote_valid" = 0 ] && [ -f "$DMG" ]; then
+    info "无法确认远端版本（HTTP ${remote_status:-未知}，curl 退出 $header_rc）；使用缓存 dmg $cached_ver，不宣称为最新"
   else
-    info "官方 dmg 已变化（本地 ${local_len} → 远端 ${remote_len:-未知}${remote_ver:+，版号 $remote_ver}），下载中…"
+    [ "$remote_valid" = 1 ] || fail "无法确认官方远端版本，且没有可用的本地 dmg"
+    mkdir -p "$OTHERS"
+    info "官方 dmg 缓存不匹配（缓存 ${cached_ver:-无}/${local_len} 字节 → 远端 $remote_ver/${remote_len:-未知} 字节），下载中…"
     curl -fL --progress-bar -o "$DMG.part" "$DMG_URL" || fail "下载失败"
     mv -f "$DMG.part" "$DMG"
     ok "已下载 $(stat -c%s "$DMG") 字节"
@@ -137,6 +149,8 @@ if [ "$MODE" = check ] && [ -n "${REMOTE_ONLY_VER:-}" ]; then
   exit 0
 fi
 
+mkdir -p "$DL" "$OTHERS" "$WORKTREE"
+
 # 解包目录名自带版本，用它判定版本
 EXTRACT="$WORKTREE/dmg"
 rm -rf "$EXTRACT"; mkdir -p "$EXTRACT"
@@ -163,10 +177,18 @@ fi
 if [ "$MODE" = check ]; then
   toolchain_check
   if [ "$NEW_VER" = "$CUR_VER" ]; then
-    ok "已是最新: $CUR_VER"
+    if [ -n "$DMG_SRC" ]; then
+      info "指定本地 DMG 与当前安装版本一致（$CUR_VER）；未检查远端更新状态"
+    else
+      ok "已是最新: $CUR_VER"
+    fi
     exit 2
   fi
-  info "可升级: $CUR_VER → $NEW_VER"
+  if [ -n "$DMG_SRC" ]; then
+    info "指定本地 DMG 版本可用: $CUR_VER → $NEW_VER（未检查远端更新状态）"
+  else
+    info "可升级: $CUR_VER → $NEW_VER"
+  fi
   exit 0
 fi
 
@@ -260,6 +282,9 @@ FACADE_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/
 NATIVE_SHARP_VER="$(python3 -c "import json;print(json.load(open('$OUT_TREE/resources/app/dsh/node_modules/.sharp-native-backup/sharp/package.json'))['version'])" 2>/dev/null || echo 缺失)"
 [ "$FACADE_VER" = "$NATIVE_SHARP_VER" ] || fail "sharp facade 版本 $FACADE_VER ≠ 原生 sharp $NATIVE_SHARP_VER"
 ok "Sharp 进程隔离已安装（句柄租约版）"
+# Keep the standard executable path stable while routing Electron and its Node-mode
+# image-worker/Host children through a path-safe LD_PRELOAD alias.
+"$B/scripts/install-netlink-guard.sh" "$OUT_TREE" x64 --launcher || fail "netlink 退避守卫安装失败"
 
 # 标记普查：三个静默补丁若不生效，这里会抓到
 say "5b/8 补丁生效核验"

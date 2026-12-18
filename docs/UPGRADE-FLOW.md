@@ -16,6 +16,7 @@
 | `patch-fingerprint` | `unsupported Electron runtime fingerprint` |
 | 补 `dsh-sandbox-windows-acl` | Agent 预设标准/PTC/创造三模式显示「加载失败」 |
 | `install-image-worker` | 贴图片时整个桌面端 SIGSEGV；或图片一多偶发 `Unsupported or malformed image data.`（旧句柄缓存） |
+| `install-netlink-guard --launcher` | 自动升级树虽能启动，却未加载 netlink 退避守卫；只给含空格的 `LD_PRELOAD` 路径加引号仍会被动态加载器拆开 |
 | `resources/tray.png` | 托盘空白 |
 | 重放 O3/O4/O7 | 模型脚手架裸奔；`run_code` 报 `tools.x is not a function`；托盘没有「重启」 |
 | `refresh-desktop-entry` | 任务栏/跳转列表里应用自称升级前的旧版本号（看起来像没升级成功） |
@@ -40,7 +41,17 @@ git fetch upstream
 
 `--build-only` 在生命周期、诊断、语法和资源清单校验后退出，不执行启动验证。启动验证通常另行运行 `python3 scripts/smoke-tree.py <产物目录> --work work`，但必须先确认没有未解决的补丁锚点。**构建与清单通过不等于本机覆盖已通过验证**：
 
-### 0.3.0-rc.3 本轮状态（截至 2026-12-16）
+### 0.3.0-rc.4 本轮状态（截至 2026-12-18）
+
+官方 DMG 为 287,456,312 字节，SHA-256 `64d420cec68f609e176d02242b251bd97d887fa3244a12e7311c06ca52c11e95`；载荷 Electron 44.11.5、Node 24.22.3、Python 3.12.14、pnpm 11.28.5。修复后全仓 Python 回归 115 项通过；完整升级构建 34,637 项 Linux 资源清单并复核通过，原生架构核验、image-worker 回归、O3/O4 重放及隔离 HTTP 200 冒烟通过。
+
+守卫专项实际编译并从含空格安装路径加载 `.so`，检查父/Node-mode 子进程 `/proc/self/maps`、preload 继承、双安装 alias 隔离、并发启动和错误失败关闭。安装 launcher 保留原 Electron ELF 为 `deepseek-harness.bin`，同名标准入口注入守卫后 `exec`；因此要从标准 `deepseek-harness` 入口启动，不能直接执行 `.bin`。它在当前用户且模式为 0700 的 `XDG_RUNTIME_DIR` 建无空格 alias，保留到桌面会话结束以供后代加载。
+
+产物已安装到 `~/Applications/DSH Desktop/0.3.0-rc.4-official`；安装副本资源清单再次通过，`current` 已原子切换，`0.3.0-rc.3-official` 保留作回滚点。安装后隔离启动 HTTP 200（50,365 字节）；真实安装 Electron Node-mode 父子进程均实测加载守卫。`--check` 返回 2（无更新）。
+
+override 校验仍报告升级前已有 O1/O2 缺失和 O6 漂移；O3/O4/O5/O7 及 file:// 检查通过。此次没有改私有 override 文件。未生成 AppImage/deb/rpm/Arch 包，未进行人工 GUI、真实账号、模型请求、真实用户 profile/插件流程或长时间稳定性验收。
+
+#### 0.3.0-rc.3 历史状态（截至 2026-12-16）
 
 使用官方滚动地址 `https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg`。响应文件名为 `deepseek-harness-0.3.0-rc.3-mac-arm64.dmg`，大小 287,408,636 字节，SHA-256 `f857a6553134b2a7936044b5283e80099a8640bc3c201f061efaa09c5353eda5`。载荷元数据为 Electron 44.11.5、Node 24.22.3、Python 3.12.14、pnpm 11.28.5。
 
@@ -70,11 +81,14 @@ git fetch upstream
 
 ## 版本与输入复用规则
 
+- 不带 `--dmg` 的 `--check` 只读取官方 HEAD 元数据：无论有无缓存都不下载或调用 7z；HTTP/网络失败或缺少文件名版号时退出 1，不能用旧缓存推断“已是最新”。Git 工具链检查仍可能 fetch remote。显式 `--check --dmg <path>` 会解包该本地文件，只比较本地载荷，不证明远端最新。
+- 实际升级只有缓存长度和归档目录版本都与官方元数据一致时才复用 DMG；同长度异版本必须重取。离线时可使用已有缓存，但会明确提示未确认远端；不要将缓存构建记作最新发行验证。
 - 版本号自动取自 dmg 内目录名，再写进 `runtime.json` 的 `desktopVersion`。
 - 入口从 DMG 的 `runtime.json` 与 Electron `Info.plist` 读取版本，要求目录版本一致；`runtime-inputs.py verify-cache` 逐项校验 Electron archive、Node archive、9 个 Linux 原生包的名称及版本范围，并确认 `node-pty` 含目标架构预构建文件。缺失、版本不符或载荷结构不符会停止，不以缓存文件数量代替校验。
 - `prepare-runtime` 要求现有 Linux runtime 的 Python 与 pnpm 版本和 DMG 声明一致；Node 从已验证的 Linux archive 更新，pypdf 从 DMG 官方 runtime 复制。对应输入缺失或不一致会失败关闭。
 - 历史记录：0.2.1-rc.5 → 0.2.2-rc.1 时，Electron 44.7.0、Node 24.21.0、Python 3.12.14 及列出的原生包版本未变，因此当时可以复用 `dl/` 缓存。不要把该历史版本表当作当前 DMG 的预期版本。
-- 真要重取原生包时按 `docs/AGENT_PROMPT_REBUILD.md` §3.4 的包名与版本操作。
+- 升级树会编译 netlink 守卫并安装 `deepseek-harness` 包装入口；必须从标准入口启动，不能直接执行保留的 `deepseek-harness.bin`。入口依赖用户拥有、非符号链接且权限为 0700 的 `XDG_RUNTIME_DIR` 创建不含空格的 `LD_PRELOAD` alias；每次桌面会话保留 alias 供后续 Host/image-worker 子进程继承，登录会话结束后由 runtime 清理。
+- 真要重取原生包时按 `docs/AGENT_PROMPT_REBUILD.md` §3.3 与当前载荷 manifests 核对包名和版本；不要复用历史固定版本表。
 
 ## 锚点漂移怎么修
 

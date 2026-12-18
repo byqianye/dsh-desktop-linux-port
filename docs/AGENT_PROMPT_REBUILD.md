@@ -4,22 +4,16 @@
 
 ---
 
-## 0. 当前基线
+## 0. 基线与验证范围
 
 DeepSeek 官方只发布 macOS / Windows 桌面端。本项目把 macOS dmg 中的应用载荷重打包为
 Linux 安装包：补齐 Linux 分支、替换原生模块与运行时，再逐一验证。
 
-| 项目 | 本次基线 |
-|---|---|
-| 上游应用 | `0.2.2-rc.3`（dmg 目录 `DeepSeek Harness 0.2.2-rc.3-arm64`） |
-| 内置 Electron（AppImage/deb/rpm） | **44.7.0**（取自 dmg，与上游一致） |
-| pkg.tar.zst 的 Electron | 系统提供，启动器支持 **39–45**，优先最高版本 |
-| Node / Python / pnpm | **24.21.0 / 3.12.14 / 11.28.5** |
-| 移植修复级别 | **3.7.1**：netlink 退避 + Sharp 强制隔离 + rc.3 适配 |
-| 最低仓库提交 | 必须包含 3.7.1；实际构建拉取当时最新 `main` 并核对 `git log` |
+当前载荷、解释器版本与实际验证范围以 [VALIDATION.md](VALIDATION.md) 为准。2026-12-18 核查的官方载荷为 `0.3.0-rc.4`，Electron `44.11.5`、Node `24.22.3`、Python `3.12.14`、pnpm `11.28.5`。这些是当日载荷的实测元数据，不是未来构建的固定输入。
 
-> 不要擅自升级 Node、pnpm、Python。`docs/COMPAT-TOOLCHAIN.md` 记录了升级实测及受阻原因。
-> 应用包内置 Electron 44.7.0；45.2.3 仅用于 Arch 的 `electron45` 运行时包，二者不要混用。
+本指南是**双架构四格式完整发行**的验收清单，不表示本轮已经生成这八个包；本轮本机应用树安装与隔离 smoke 的范围另见验证记录。实际构建使用当前 `main` 并记录 `git log -1`。Node、pnpm、Python 与 Electron 跟随目标 DMG 元数据，不擅自升降级；Linux Electron 必须另取匹配的 Linux ZIP，不能运行 DMG 内的 Mach-O Framework。
+
+Arch `pkg.tar.zst` 的系统 Electron 变体与内置运行时应用包是两条独立路径。历史 `electron45` 运行时产物不代表当前应用树必须使用该版本；兼容性另见 `docs/COMPAT-TOOLCHAIN.md`。
 
 ---
 
@@ -88,44 +82,19 @@ mkdir -p others
 
 ### 3.2 Electron
 
-应用包使用 dmg 内置的 **44.7.0**，由 `assemble-tree.sh` 自动铺好，无需额外下载。
+Linux 应用树必须使用与目标 DMG 元数据匹配的 Linux Electron ZIP。`runtime-inputs.py inspect-release` 从官方 `Info.plist` 读取 Electron 版本；主升级和 `assemble-tree.sh` 使用 `dl/electron-<版本>-linux-<架构>.zip`，并在使用前核验 ZIP 内 `version` 文件。macOS DMG 的 Electron Framework 是 Mach-O，不能直接充作 Linux Electron 骨架。
 
-只有构建 Arch 的 `electron45` 运行时包时才需要官方 zip：
-
-```text
-dl45/electron-v45.2.3-linux-x64.zip
-dl45/electron-v45.2.3-linux-arm64.zip
-```
+Arch `electron45` 系统 Electron 变体是独立历史打包路径，需按 `scripts/build-electron-pkg.sh` 文档单独准备；它不是当前应用树的 Electron 输入，不得混用。每次重建以 `docs/VALIDATION.md` 的最新实际载荷记录和当前脚本为准，不沿用下面旧版本号示例。
 
 ### 3.3 Node、Python 与原生模块
 
-```text
-dl/node-v24.21.0-linux-x64.tar.xz
-dl/node-v24.21.0-linux-arm64.tar.xz
-dl/python-3.12.14-x64.tar.gz
-dl/python-3.12.14-arm64.tar.gz
-```
+输入版本来自目标 DMG 的 `runtime.json` 与应用 manifests，不从旧笔记复制。Node 归档名为 `dl/node-v<版本>-linux-<架构>.tar.xz`，Python 为 `dl/python-<版本>-<架构>.tar.gz`。主升级入口先运行 `runtime-inputs.py verify-cache`，逐项核验 Linux Electron、Node 和原生包名称、版本范围以及 `node-pty` 的目标架构预构建文件。
 
-Python 必须用 python-build-standalone 的 **`install_only_stripped`** 变体。
-普通版再手工 `strip` 会破坏段布局，运行期报 `symbol lookup error`。
+Python 必须使用载荷声明版本的 python-build-standalone **`install_only_stripped`** 变体；普通版再手工 `strip` 会破坏段布局，运行时报 `symbol lookup error`。
 
-两架构原生模块分别放 `dl/linux-x64/`、`dl/linux-arm64/`：
+Linux 原生归档按架构分别放在 `dl/linux-x64/`、`dl/linux-arm64/`。必需包列表以 `scripts/runtime-inputs.py` 的 `NATIVE_PACKAGES` 和当前应用 manifests 为准；归档文件名以 `swap-native-linux.sh` 的 `install_tgz` 调用为准。`dsh-sandbox-windows-acl` 必须与载荷的 `dsh-sandbox-local` 严格同版。缺缓存、版本不符或缺预构建文件时停止，不以文件数量替代校验。
 
-| npm 包 | 版本 |
-|---|---|
-| `@img/sharp-linux-{x64,arm64}` | 0.35.5 |
-| `@img/sharp-libvips-linux-{x64,arm64}` | 1.3.4 |
-| `@koromix/koffi-linux-{x64,arm64}` | 3.1.1 |
-| `sherpa-onnx-linux-{x64,arm64}` | 1.13.8 |
-| `node-addon-require-builtin-linux-{x64,arm64}-gnu` | 0.1.9 |
-| `@vscode/ripgrep-linux-{x64,arm64}` | 1.18.0 |
-| `@deepseek-ai/node-addon-system-linux-{x64,arm64}` | 0.1.2 |
-| `node-pty`（只取 `prebuilds/linux-*`） | 1.2.0-beta.15 |
-| `@deepseek-ai/libreoffice-kit-wasm` | 0.1.5（两架构共用） |
-| `@deepseek-ai/dsh-sandbox-windows-acl` | 跟随 `dsh-sandbox-local`，本版为 0.2.2-rc.3 |
-
-取包用 `npm pack <pkg>@<ver>` 或 registry tgz。文件名以 `swap-native-linux.sh`
-里的 `install_tgz` 调用为准。
+`assemble-tree.sh` 按 DMG 元数据装配 Node/Python；主升级入口的 `prepare-runtime` 校验可复用 Linux runtime 的 Python/pnpm 版本，更新 Node 并复制官方 pypdf。两条入口各自的前置条件不同，不要混用缓存规则。
 
 ### 3.4 构建工具
 
@@ -146,7 +115,7 @@ Python 必须用 python-build-standalone 的 **`install_only_stripped`** 变体�
 
 ```bash
 # 目录名带版本号，按实际解出的名字填；也可交给 assemble-tree.sh 自动探测
-RES="others/dmg/DeepSeek Harness 0.2.2-rc.3-arm64/DeepSeek Harness.app/Contents/Resources"
+RES="others/dmg/DeepSeek Harness <目标版本>-arm64/DeepSeek Harness.app/Contents/Resources"
 rm -rf app-new
 python3 scripts/extract-asar.py "$RES/app.asar" app-new
 ```
@@ -166,11 +135,10 @@ scripts/assemble-tree.sh arm64
 脚本会铺骨架、复制 app、装配 Node/Python/pnpm、交叉安装 Python 站点包、
 替换原生模块、修正 `runtime.json` 平台字段，并安装 netlink 守卫。
 
-rc.3 相关注意：
+版本变化注意：
 
-- 上游目录名随版本变化，脚本会自动取 `others/dmg` 下最新的一个；
-  需要指定时用 `DSH_APP=<.../Contents/Resources>` 覆盖。
-- `runtime/office-skills` 自 rc.2 起被上游移除，脚本已改为存在才复制。
+- 上游目录名随版本变化；脚本会检查目标 DMG 内载荷版本与 `runtime.json` 一致，按实际资源路径装配。
+- 可选 runtime 目录按存在性复制，缺少不会伪造上游载荷。
 - 托盘图标 `resources/tray.png` 由脚本从 `icons/32x32/` 补齐并断言非空。
 
 Python 站点包使用 manylinux 交叉安装；arm64 使用
@@ -178,20 +146,16 @@ Python 站点包使用 manylinux 交叉安装；arm64 使用
 
 ### 4.3 Electron 版本
 
-`assemble-tree.sh` 使用 dmg 内置的 **44.7.0** 铺骨架，产物即用该版本，**不要替换**。
+主应用树的 Electron 版本来自目标 DMG 的官方 `Info.plist`，不是 macOS Electron framework 载荷。`runtime-inputs.py inspect-release` 提取版本，主流程从 `dl/electron-<版本>-linux-<架构>.zip` 铺设 Linux 骨架并验证其内置版本。不要把某个旧 release 的 Electron 版本写死，也不要把 Arch 系统 Electron 变体当作应用树的默认输入。
 
-`electron45-45.2.3` 是给 `pkg.tar.zst`（系统 Electron 变体）用的独立运行时包，用
-`scripts/build-electron-pkg.sh` 生成，与本轮应用包无关；两者不要混用。
-
-如需单独验证其他 Electron 版本能否启动，可用 `scripts/swap-electron.sh`
-在**临时副本**上替换骨架，验证后丢弃，不要用于出包：
+如需单独验证其他 Electron 版本能否启动，可用 `scripts/swap-electron.sh` 在**临时副本**上替换骨架，验证后丢弃，不要用于出包：
 
 ```bash
-cp -al out-x64 /tmp/tree-ver
-scripts/swap-electron.sh /tmp/tree-ver dl45/electron-v45.2.3-linux-x64.zip x64
+cp -al out-x64 /path/on-the-same-filesystem/tree-ver
+scripts/swap-electron.sh /path/on-the-same-filesystem/tree-ver /path/to/electron-<版本>-linux-x64.zip x64
 ```
 
-该脚本保留 `resources/app`、`resources/runtime` 和托盘图标，只替换 Electron 骨架。
+该脚本保留 `resources/app`、`resources/runtime` 和托盘图标，只替换 Electron 骨架。使用同一文件系统的临时目录，避免把大型应用树复制到受限的 tmpfs。
 
 ### 4.4 应用补丁——顺序不可颠倒
 
@@ -320,7 +284,7 @@ Arch pkg 还需在真实安装布局验证：
 
 ```bash
 dsh --version
-# 期望 0.2.2-rc.3
+# 期望与目标 DMG 的 desktopVersion 一致
 ```
 
 ### 5.3 Agent 预设 roster——使用隔离 profile
@@ -506,7 +470,7 @@ Ubuntu 21.04 自带 zstd backport；上游 Debian 到 dpkg 1.21.18 才加入。
 
 ## 兼容性说明
 - zstd deb 支持范围
-- pkg.tar.zst 使用系统 Electron 39–45，其余格式内置 44.7.0
+- pkg.tar.zst 的系统 Electron 兼容范围以当前启动器与实测为准；其余格式内置与目标 DMG 元数据匹配的 Linux Electron
 
 ## 未能验证
 - 明确列出 arm64 启动、真机桌面环境等未覆盖项

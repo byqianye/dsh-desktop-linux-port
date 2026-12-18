@@ -44,8 +44,11 @@ pkg.tar.zst 的系统 Electron 启动器与 CLI）都会加载该守卫。绕过
 ./scripts/install-netlink-guard.sh out-arm64 arm64
 ```
 
-`scripts/assemble-tree.sh` 和 `build-packages.sh` 都会自动执行该步骤；后者每次从当前源码重建，
-防止旧 `.so` 残留。产物位于 `resources/netlink-guard/libdsh-netlink-guard.so`。
+`scripts/assemble-tree.sh` 和 `build-packages.sh` 都会自动执行该步骤；后者每次从当前源码重建，防止旧 `.so` 残留。产物位于 `resources/netlink-guard/libdsh-netlink-guard.so`。
+
+`upgrade-dsh.sh` 也会调用安装器并传 `--launcher`：将原 Electron ELF 保留为 `deepseek-harness.bin`，由同名 `deepseek-harness` 脚本设置预加载后 `exec`。外部入口路径不变；不要直接执行 `.bin` 绕过守卫。脚本保留参数和 `ELECTRON_RUN_AS_NODE`，供图片 worker 与 Node-mode 子进程使用。
+
+glibc 会把 `LD_PRELOAD` 中的空格/冒号当作分隔符，shell 引号不能保护 `DSH Desktop` 路径。因此升级树启动器在用户拥有、非符号链接且权限为 0700 的 `XDG_RUNTIME_DIR/dsh-netlink-guard/` 下创建无空格短别名，再传给加载器。别名键包含物理安装路径与守卫内容摘要，不同安装不会互相改指；并发首次启动允许共享本安装的正确别名。别名保留到桌面会话结束，以便后续子进程继承；它是运行时缓存，不是额外后台服务。缺守卫或不安全的 runtime 目录会失败关闭，不静默绕过。
 
 ## 验证
 
@@ -62,5 +65,6 @@ pkg.tar.zst 的系统 Electron 启动器与 CLI）都会加载该守卫。绕过
 禁用后：netlink_delays_ms=0,0,0,0,0 ordinary_socket_ms=0
 ```
 
-紧急情况下可用 `DSH_NETLINK_GUARD=0 deepseek-harness` 完全绕过守卫；该设置只用于诊断，
-会让上游的无退避行为恢复。
+升级树启动器另由 `tests/test_upgrade_netlink.py` 覆盖：真实编译 `.so`，在含空格的安装路径启动，并读取父/子进程的 `/proc/self/maps` 确认实际加载，而非仅检查环境变量；同时覆盖 Node-mode、参数保留、已有 preload、幂等安装与失败关闭。
+
+紧急情况下可用 `DSH_NETLINK_GUARD=0 deepseek-harness` 在干净的启动环境跳过注入；该设置只用于诊断，会让上游的无退避行为恢复。若从已加载守卫的父进程启动，已有 `LD_PRELOAD` 仍可能被继承，排查时需区分“未注入”和“未加载”。

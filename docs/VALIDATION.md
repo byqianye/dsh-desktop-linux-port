@@ -1,12 +1,24 @@
 # DSH Desktop Linux 验证记录
 
-## 2026-12-18 升级检查
+## 0.3.0-rc.4 本轮记录
 
-- `./upgrade-dsh.sh --check` 访问官方滚动 DMG 后报告远端版本 `0.3.0-rc.4`，当前安装版本为 `0.3.0-rc.3`。
-- 工具链检查与 `origin/main` 一致，命令退出码为 0。
-- 本次只做版本和工具链检查，没有下载、构建、安装或切换 rc.4。最新完整 Linux 验证仍是下方的 `0.3.0-rc.3` 记录。
+验证日期：2026-12-18（Asia/Shanghai）。产品版本号沿用上游。
 
-## 0.3.0-rc.3 本轮记录
+- 官方 DMG 响应文件名 `deepseek-harness-0.3.0-rc.4-mac-arm64.dmg`，287,456,312 字节，SHA-256 `64d420cec68f609e176d02242b251bd97d887fa3244a12e7311c06ca52c11e95`。载荷 Electron 44.11.5、Node 24.22.3、Python 3.12.14、pnpm 11.28.5。
+- 主线程复跑 `python3 -m unittest discover -s tests -p 'test_*.py' -v`：115 项通过。新版本检查回归 8 项，含 HTTP/2 状态行 `200\\r\\n` CRLF 解析；守卫/launcher 回归 13 项。
+- 通过修复后的 `upgrade-dsh.sh --dmg <rc4 DMG>` 重建并安装：资源清单生成/复核 **34,637 项**；原生包架构 x86-64，无 Darwin 残留；sandbox-acl 与载荷版本一致；image-worker 四格式、大图、动画、坏图及 24 源并发通过；O3/O4 重放通过；隔离 Host 冒烟 HTTP 200（50,365 字节）。
+- 安装到 `0.3.0-rc.4-official`，资源清单在安装副本再次复核通过，`current` 已原子切换。`0.3.0-rc.3-official` 保留为回滚点。切换后再次从 `current` 运行隔离冒烟 HTTP 200（50,365 字节）。随后实际用安装内 Electron 44.11.5 的 `ELECTRON_RUN_AS_NODE=1` 启动探针，`/proc/self/maps` 确认父进程加载守卫，并启动 Node 子进程再次确认守卫已加载；参数、Node mode 与无空格 runtime alias 均正确。
+- 修复专项由独立终审者复跑：HTTP metadata 8/8、netlink/launcher 13/13；真实 `cc` 编译的 `.so` 在含空格路径实际加载，覆盖 8 并发启动、双安装 alias 隔离、子进程继承、已有 preload、失败关闭。C 退避输出为无守卫 `0,0,0,0,0`、启用 `1,2,4,8,8 ms`、禁用 `0,0,0,0,0`；普通 socket 延迟为 0。Shell 语法及 `git diff --check` 通过。
+- `./upgrade-dsh.sh --check` 退出 2，报告远端与本地均为 rc.4；不下载 DMG、不调用 7z。
+- 升级后 override 校验退出 1；升级前日志亦同样报告 O1/O2 缺失、O6 漂移。O3/O4/O5/O7 与 file:// 项通过，O3 登记 hash 因升级后载荷重建而更新；未改私有 override 文件以消除既有差异。
+- 独立 PTC Stack 仓库在隔离副本中对本轮实际 rc.4 `app/dsh` 做集成测试：2.9.9 主包 793 项（791 通过、2 跳过、0 失败），`npm run check`、TUI 14/14、rc.4 预设派生 10 组、27 项工具 parity、Group System 7 场景及宿主选择回归 4/4 通过。修复已独立终审并推送至 PTC 仓库 `main`，活动 `link:` 目标从 2.9.8 fast-forward 到 2.9.9；profile manifest 和 lockfile 未改。未重启 Desktop，因而未确认运行进程加载新插件代码。
+- 未生成本轮 AppImage/deb/rpm/Arch 发行包。未验证 GUI 人工操作、真实账号、模型请求、真实 profile/插件业务流程或长时间稳定性。
+
+## 2026-12-18 升级前检查（历史快照）
+
+- 安装仍为 `0.3.0-rc.3` 时，`./upgrade-dsh.sh --check` 报告远端 `0.3.0-rc.4`；这次只做 metadata 和工具链检查。它已被上面的实际 rc.4 构建/安装记录取代。
+
+## 0.3.0-rc.3 历史记录
 
 验证日期：2026-12-16（Asia/Shanghai）。产品版本号沿用上游。
 

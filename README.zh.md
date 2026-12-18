@@ -8,18 +8,20 @@
 
 | 项目 | 当前记录 |
 |---|---|
-| 最近完成本地验证的上游应用 | `0.3.0-rc.3` |
-| 最近一次完整 Linux 验证 | 2026 年 12 月 16 日（Asia/Shanghai） |
-| 最近检查官方 DMG | 2026 年 12 月 18 日；远端为 `0.3.0-rc.4`，本地安装仍为 `0.3.0-rc.3` |
+| 最近完成本地验证的上游应用 | `0.3.0-rc.4` |
+| 最近一次 Linux 验证记录 | 2026 年 12 月 18 日（Asia/Shanghai） |
+| 最近检查官方 DMG | 2026 年 12 月 18 日；远端与本地活动安装均为 `0.3.0-rc.4` |
 | 移植 fork 维护分支 | `main` |
 | 源载荷 | 官方 macOS arm64 DMG |
 | 载荷运行时 | Electron `44.11.5`、Node.js `24.22.3`、Python `3.12.14`、pnpm `11.28.5` |
 | 已验证目标 | Linux x86_64；包含隔离启动检查、安装及 `current` 切换 |
 | 自动升级架构 | 仅 x86_64 |
-| 当前版本发行包 | 验证记录中**没有**生成 `0.3.0-rc.3` 的 AppImage/deb/rpm/Arch 包 |
+| 当前版本发行包 | 验证记录中**没有**生成 `0.3.0-rc.4` 的 AppImage/deb/rpm/Arch 包 |
 | aarch64 | 构建/打包脚本具备对应架构路径，但**尚未验证**当前应用版本的 aarch64 运行 |
 
-最近一次完整 Linux 验证使用 `0.3.0-rc.3` DMG，通过 94 项 Python 回归测试和 34,636 项 Linux 资源清单检查；构建树和安装树的隔离启动检查均返回 HTTP 200。2026 年 12 月 18 日运行 `./upgrade-dsh.sh --check` 的结果是上游 `0.3.0-rc.4`、本地 `0.3.0-rc.3`，工具链与 `origin/main` 一致；这次只检查版本，没有构建或安装 rc.4。这些检查不等于已验证桌面 GUI、真实账号、模型请求、用户插件或长时间稳定性。请查看[完整且带日期的验证记录](docs/VALIDATION.md)；旧的产物列表可能只适用于历史版本。
+12 月 18 日已重建并安装 `0.3.0-rc.4`，通过 **115 项 Python 回归测试**和 **34,637 项** Linux 资源清单检查；构建树与安装树的隔离启动均返回 **HTTP 200**。真实安装的 Electron 父进程与 Node-mode 子进程均确认从含空格路径加载 netlink 守卫。`current` 已指向 rc.4，rc.3 保留用于回滚。独立维护的 Deep PTC Stack 链接源码已从 2.9.8 快进到 **2.9.9**，profile manifest 与锁文件不变。
+
+本轮审计修复了检查模式意外下载、同长度旧 DMG 被误复用、HTTP/2 CRLF 状态行解析及自动升级缺少守卫的问题，并通过独立审查与回归。覆盖检查仍报告**升级前已有**的 O1/O2 缺失、O6 漂移，不能宣称本机覆盖全部验收通过。这些检查不等于已验证桌面 GUI、真实账号、模型请求、真实 profile/插件业务或长时间稳定性。请查看[完整且带日期的验证记录](docs/VALIDATION.md)；旧的产物列表可能只适用于历史版本。
 
 ## 本仓库做什么
 
@@ -38,7 +40,7 @@
 ### 前置条件
 
 - 可用的 Linux x86_64 DSH 安装，路径为 `~/Applications/DSH Desktop/current`，其中包含 `resources/runtime/primary-runtime`。
-- Bash、Python 3.12 或更新版本、Node.js、Git、`curl`、`7z`、`unzip`，以及脚本使用的 Linux 常用构建/运行工具。
+- Bash、Python 3.12 或更新版本、Node.js、Git、`curl`、`7z`、`unzip`、C 编译器（`cc`），以及脚本使用的 Linux 常用构建/运行工具。升级会编译 netlink 守卫，并要求用户拥有、非符号链接且权限为 `0700` 的 `XDG_RUNTIME_DIR`（通常为 `/run/user/<uid>`），以创建不受路径空格影响的预加载别名。
 - `dl/` 下已准备与目标版本匹配的 Linux runtime 归档和原生模块缓存（见[升级流程与输入核验](docs/UPGRADE-FLOW.md)及 `scripts/runtime-inputs.py`）。升级脚本会核验输入并在不匹配时停止；它不会初始化全新安装。
 - 下载滚动 DMG 或缺失输入时需要网络连接。
 
@@ -67,6 +69,18 @@ DMG=/absolute/path/to/dsh-latest-macos-arm64.dmg
 
 常见退出码：`0` 完成，`1` 失败，`2` 无需更新。补丁锚点、输入、runtime 清单或启动冒烟任一项失败都应停止；应适配并重测补丁，不要绕过门禁。
 
+## 深度 PTC Stack 联动
+
+[Deep PTC Stack](https://github.com/byqianye/dsh-deep-ptc-stack) 在独立仓库维护。它的桌面/网页 bundle 是 `dsh-deep-ptc-stack`，预设 ID 为 `deep-ptc-stack`，不是公共上游的 `dsh-deep-ptc-mode`。升级 Desktop 载荷**不会自动更新**以本地路径链接的插件源码。
+
+- 核对 desktop profile 的 `node_modules/dsh-deep-ptc-stack/package.json` 实际解析到的版本，不要只看维护工作树或 GitHub 上的版本。
+- 对 `link:` 安装，profile manifest、lockfile 与模块链接必须一致。更新既有链接目标的已审定源码才是持久更新；只改模块软链接可能在下次包管理器安装时被恢复。
+- 快进链接源码前，先检查工作树、保护未跟踪文件、记录旧提交并对比依赖变更。仅允许 fast-forward；依赖有变化时应按插件自身流程安装，不能假设旧依赖闭包仍可复用。
+- 必须针对**目标** Desktop 宿主验证。插件的 `link:host` 可传安装根目录或 `DSH_HOST_ROOT`，显式输入不能静默回退到另一套宿主。该命令会重写宿主依赖链接，只在拥有独立 `node_modules` 的可丢弃插件副本中运行。
+- 重启 Desktop 才会加载已变更模块。插件源码回滚与 Desktop 的 `current` 指针回滚分开处理。版本检查或隔离 HTTP 冒烟都不能证明真实 profile、卡片或模型请求可用。
+
+已验证的版本组合与剩余验收项见插件 README 和本仓库的[带日期验证记录](docs/VALIDATION.md)。不要用公共上游 npm 包替代 Stack 融合包。
+
 ## 重建与打包
 
 `upgrade-dsh.sh` 是已验证的 x86_64 升级路径。更底层的构建可用 `scripts/assemble-tree.sh`，从已准备的载荷和缓存组装 `out-x64/` 或 `out-arm64/`。`build-packages.sh <x64|arm64>` 可将准备好的树打包为支持的发行格式；脚本能打包并不代表相应架构或版本的包已实际运行验证。
@@ -81,7 +95,7 @@ bash -n upgrade-dsh.sh build-packages.sh scripts/apply-patches.sh \
 ./build-packages.sh x64
 ```
 
-当前 `0.3.0-rc.3` 验证并未生成发行包。`docs/ARTIFACTS.md` 和 `docs/README-安装说明.md` 中的包清单属于历史资料，**不可当作当前 `0.3.0-rc.3` 的下载或安装说明**。尝试从零重建或构建多架构版本前，请先阅读[重建输入与步骤](docs/AGENT_PROMPT_REBUILD.md)，并以当前脚本为准复核文档。
+当前 `0.3.0-rc.4` 验证并未生成发行包。`docs/ARTIFACTS.md` 和 `docs/README-安装说明.md` 中的包清单属于历史资料，**不可当作当前 `0.3.0-rc.4` 的下载或安装说明**。尝试从零重建或构建多架构版本前，请先阅读[重建输入与步骤](docs/AGENT_PROMPT_REBUILD.md)，并以当前脚本为准复核文档。
 
 ## 仓库结构
 

@@ -1,5 +1,11 @@
 # DSH Desktop Linux 验证记录
 
+## 2026-12-18 升级检查
+
+- `./upgrade-dsh.sh --check` 访问官方滚动 DMG 后报告远端版本 `0.3.0-rc.4`，当前安装版本为 `0.3.0-rc.3`。
+- 工具链检查与 `origin/main` 一致，命令退出码为 0。
+- 本次只做版本和工具链检查，没有下载、构建、安装或切换 rc.4。最新完整 Linux 验证仍是下方的 `0.3.0-rc.3` 记录。
+
 ## 0.3.0-rc.3 本轮记录
 
 验证日期：2026-12-16（Asia/Shanghai）。产品版本号沿用上游。
@@ -21,7 +27,7 @@
 
 验证日期：2026-12-08（Asia/Shanghai）。未更改产品版本号。
 
-## 输入与上游
+## 历史输入与上游（0.2.2-rc.5 记录）
 
 - 官方滚动下载仍为 `0.2.2-rc.5`：[macOS arm64 DMG](https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg)。本次下载 276,235,917 字节，SHA256 `a257ded3fbcb9211d5ea0329cec68a07bbd05a5caaa73fd46693c02aa02c52e9`，HTTP Last-Modified 为 2026-11-27 03:23:01 GMT。
 - fork 基线 `122fb23752c62e843fe2f2bdc3f88607f2d042dd` 包含已核验上游 main `345e2bc4f5cb1d7da0a6c9b031071b36b7e1a1f0`。无缺失的上游提交。

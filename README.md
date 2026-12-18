@@ -9,8 +9,8 @@
 | Item | Current record |
 |---|---|
 | Latest locally verified upstream app | `0.3.0-rc.3` |
-| Verification date | December 16, 2026 (Asia/Shanghai) |
-| Latest official DMG check | December 17, 2026; the rolling URL still identifies `0.3.0-rc.3` (Last-Modified December 16) |
+| Latest complete Linux validation | December 16, 2026 (Asia/Shanghai) |
+| Latest official DMG check | December 18, 2026; remote is `0.3.0-rc.4`, local installation remains `0.3.0-rc.3` |
 | Maintained fork branch | `main` |
 | Source payload | Official macOS arm64 DMG |
 | Payload runtimes | Electron `44.11.5`, Node.js `24.22.3`, Python `3.12.14`, pnpm `11.28.5` |
@@ -19,7 +19,7 @@
 | Current-version release packages | No `0.3.0-rc.3` AppImage/deb/rpm/Arch package was produced in the recorded validation |
 | aarch64 | Build/package scripts have an architecture path, but the current app version is **not validated** on aarch64 |
 
-The tested upgrade used the `0.3.0-rc.3` DMG, passed 94 Python regression tests, checked a 34,636-entry Linux resource manifest, and returned HTTP 200 in both build-tree and installed-tree isolated startup checks. This is not equivalent to validating the desktop UI, a real account, model requests, user plugins, or long-running stability. See the [full, dated validation record](docs/VALIDATION.md); older artifact tables may describe previous releases only.
+The latest complete Linux validation used the `0.3.0-rc.3` DMG, passed 94 Python regression tests, checked a 34,636-entry Linux resource manifest, and returned HTTP 200 in both build-tree and installed-tree isolated startup checks. On December 18, 2026, `./upgrade-dsh.sh --check` reported upstream `0.3.0-rc.4`, local `0.3.0-rc.3`, and a toolchain consistent with `origin/main`; this was a version check only and did not build or install rc.4. These checks do not validate the desktop UI, a real account, model requests, user plugins, or long-running stability. See the [full, dated validation record](docs/VALIDATION.md); older artifact tables may describe previous releases only.
 
 ## What this repository does
 
